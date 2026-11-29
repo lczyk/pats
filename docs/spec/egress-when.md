@@ -3,6 +3,23 @@
 status: proposed, not scheduled. builds on `egress-except.md`, and is written now so that nothing 1.3.0 ships has to be
 taken back for it. extends the policy grammar in `docs/egress.md`.
 
+## before this is built: is the helper file needed at all
+
+read this first. it is a question about the design below, not part of it.
+
+- **`predicates` / `predicates-file` may be design nobody needs.** it is a starlark file whose functions and
+  constants every `when` sees, and it was specified ahead of any config that asks for it.
+- **start from a `when` that stands alone.** a `when` written in its entry, with `req` and `re` and nothing else in
+  scope, is the smallest form of this feature. it may run to several lines (below), which already covers a list
+  written in place and logic too long for one line. build that, and add the file only when a real config has
+  something a `when` of its own cannot say: a test several entries share.
+- **what goes with it if it goes**: its load step and budget, `predicates` on the wire and in `metadata.json`, the
+  rule that a task sees its sandbox's, the load errors about undefined names, and most of what "shape and
+  validation" says about the source. the 96 KiB bound would then be about the entries alone.
+- **the cache proxy already chose this way.** `cache-proxy.md` has starlark in its entries and no helper file.
+
+nothing below has been changed for this note: where it says `predicates`, read it with the question above in mind.
+
 ## problem
 
 an entry's url part is a glob or a regexp over a path and its query. that cannot say:
@@ -19,7 +36,7 @@ language, its limits and its dependency are in the tree.
 
 ## proposal
 
-a mapping entry may carry `when`: a starlark expression asked about a request, true or false.
+a mapping entry may carry `when`: starlark asked about a request, true or false.
 
 ```yaml
 egress:
@@ -50,7 +67,28 @@ def answers_in_a_query(req):
     return any([names_answers(vs) for vs in req.params.values()])
 ```
 
-- **`when`** is one expression. it sees `req`, `re`, and what `predicates` defines. it gives `True` or `False`.
+- **`when`** sees `req`, `re`, and what `predicates` defines. it gives `True` or `False`.
+- **one line or several.** written as one expression, its value is the answer. written over several lines
+  (`when: |`), it is the body of a function of `req`, with statements, and `return` gives the answer. the two are
+  one thing: an expression is a body that returns it. wherever pats takes starlark for one answer it takes both, a
+  cache entry's `when` and `key` among them (`cache-proxy.md`), since the point of a language there is logic that
+  does not fit a line.
+
+  ```yaml
+  deny:
+    - match: 'api.github.com/search/**'
+      when: |
+        # a search that names the answers, in any spelling of the query
+        for values in req.params.values():
+            for v in values:
+                if "chisel-releases" in v.lower():
+                    return True
+        return False
+  ```
+
+- **a body that ends without a `return`** gives `None`, which is no `True` or `False` and so an error (below).
+- **that is not how a harness's `parse` is written** (`harness-parse.md`), which returns nothing and calls what it
+  is handed. a `parse` reads a stream and emits many things, and a `when` is asked one question about one request.
 - **`match`** is as in `egress-except.md`, and is now optional beside a `when`. an entry with both takes a request
   both take. an entry with a `when` and no `match` is asked about every request the proxy sees in clear (below).
 - **`except`** items may be mappings too: `match`, a url part as a string item is, and `when`, one or both.
@@ -127,12 +165,14 @@ so a predicate is written as if `req.path` were the one true path, and `/public/
 
 ## errors
 
-- **at load:** a `when` that is no expression, a syntax error, a name that is neither handed in nor defined in
+- **at load:** a `when` that parses neither as an expression nor as a function's body, a `def` or a `load` in one, a
+  syntax error, a name that is neither handed in nor defined in
   `predicates`, a `predicates` that fails when run, spends its budget or defines `req` or `re`, a `load`. each names
   the entry and the line. a typo in a field of `req` is not caught at load: starlark does not check attributes
   until they are read.
 - **in a run:** an error, a result that is not `True` or `False`, or a budget spent. a function left uncalled
-  (`when: names_answers`) is truthy in python and an error here, which is why the result must be a bool.
+  (`when: names_answers`) is truthy in python and an error here, which is why the result must be a bool. a body
+  that falls off its end gives `None`, and is the same error.
 - **an error closes its entry, not the request.** each failure counts the closed way for where it sits. a deny's
   `when` and an allow's `except` item count as true: the entry takes the request, the item withholds it. an
   allow's `when` and a deny's `except` item count as false: the entry does not admit, the item does not spare. the
@@ -214,8 +254,10 @@ hold:
 ## audit and check
 
 - **`rule`** is the entry's `match` where it has one, as in `egress-except.md`. with none it is `when: ` and the
-  expression, each run of whitespace in it written as one space. an expression that calls a helper is then its own
-  name: `when: answers_in_a_query(req)`. two entries with one `match` are not told apart, as that spec has it.
+  source, each run of whitespace in it written as one space, a newline among them, and cut at 120 bytes. an
+  expression that calls a helper is then its own name: `when: answers_in_a_query(req)`. a body is named by how it
+  begins, so one with no `match` is worth a first line that says what it is. two entries with one `match` are not
+  told apart, as that spec has it.
 - **`pats egress check`** takes `-H 'name: value'`, repeatable, since a predicate may read a header. before the
   verdict it lists each entry whose `when` was asked, what it said and on which reading, and any error. with an
   entry that has no `match` it says the host would be terminated for it, or that it is a harness host and would
@@ -305,8 +347,10 @@ for this change: they are inside the matcher, and nothing a policy writes or a p
   allow's error beside a bare allow that admits, and an item's error beside an item that spares: the verdict
   stands and `when_error` is on the line. a message that holds a placeholder is masked, and a long one cut.
   `when_errors` in the metadata and one warning.
-- load errors: a syntax error in a `when` and in `predicates`, an undefined name, a `load`, a statement where an
-  expression goes, a `predicates` that spends its budget, `predicates` and `predicates-file` together, a policy
+- a `when` as one expression and as a body that returns, the same verdict from both; a body with a loop and an
+  early `return`; a body that falls off its end, an error the closed way; a `def` in a body refused at load.
+- load errors: a syntax error in a `when` and in `predicates`, an undefined name, a `load`, a `when` that is neither
+  an expression nor a body, a `predicates` that spends its budget, `predicates` and `predicates-file` together, a policy
   over 96 KiB, a `null` and an empty `when` and `match`, a key twice, a `match` alone in a mapping, a
   bare-host `match` beside a `when`, a `name` key, an allow with no `match` under
   `default: allow`, a task's `when` naming what its sandbox does not define, a `predicates-file` in a policy from
