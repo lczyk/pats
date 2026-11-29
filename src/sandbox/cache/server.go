@@ -202,9 +202,15 @@ func (s *Server) tunnel(w http.ResponseWriter, req *http.Request, sc *scope) {
 		http.Error(w, "no tunnel here", http.StatusInternalServerError)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
 	conn, buf, err := hj.Hijack()
 	if err != nil {
+		up.Close()
+		return
+	}
+	// a bare success: a CONNECT's answer carries no framing, which a strict
+	// client refuses the tunnel over.
+	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
+		conn.Close()
 		up.Close()
 		return
 	}
@@ -251,7 +257,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 	start := time.Now()
 	host, port := hostPort(req.URL)
 	q := proxy.Req{Host: host, Port: port, Method: req.Method, Scheme: "http", Path: req.URL.Path, RawQuery: req.URL.RawQuery, Header: req.Header}
-	line := Line{Pair: label, Method: req.Method, URL: req.URL.String()}
+	line := Line{Pair: label, Method: req.Method, URL: req.URL.Redacted()}
 	finish := func() {
 		line.TS = start.UTC().Format("2006-01-02T15:04:05.000Z07:00")
 		line.MS = time.Since(start).Milliseconds()
@@ -533,6 +539,10 @@ func storable(resp *http.Response) string {
 	return ""
 }
 
+// clientStall is how long a write to the first asker may block before the
+// cache stops writing to it and goes on with the fetch for the others.
+var clientStall = 30 * time.Second
+
 // fetchAndStore fetches the object for its first asker, sends it the bytes as
 // they arrive and puts the object in place before it sends the last of them:
 // a request never has the whole object while the directory has not
@@ -572,6 +582,7 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 	w.WriteHeader(resp.StatusCode)
 	line.Status = resp.StatusCode
 
+	rc := http.NewResponseController(w)
 	// one chunk is held back from the client until the object is in place.
 	buf := make([]byte, 32<<10)
 	var held []byte
@@ -589,6 +600,9 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 				panic(http.ErrAbortHandler)
 			}
 			if held != nil && !clientGone {
+				// a client that stops reading is dropped, not waited on: the
+				// fetch is the waiting requests' too.
+				_ = rc.SetWriteDeadline(time.Now().Add(clientStall))
 				if _, err := w.Write(held); err != nil {
 					clientGone = true
 				}

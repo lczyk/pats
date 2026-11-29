@@ -37,9 +37,12 @@ func Serve(ctx context.Context, o Options) error {
 	if ap, err := netip.ParseAddrPort(addr); err == nil && !ap.Addr().IsUnspecified() {
 		o.Config.Refuse = append(o.Config.Refuse, netip.PrefixFrom(ap.Addr(), ap.Addr().BitLen()))
 	} else if addrs, err := net.InterfaceAddrs(); err == nil {
+		// loopback too: a scope that may dial private targets would reach the
+		// cache itself there.
+		o.Config.Refuse = append(o.Config.Refuse, netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128"))
 		for _, a := range addrs {
 			if ipn, ok := a.(*net.IPNet); ok {
-				if ip, ok := netip.AddrFromSlice(ipn.IP); ok && !ip.Unmap().IsLoopback() {
+				if ip, ok := netip.AddrFromSlice(ipn.IP); ok {
 					o.Config.Refuse = append(o.Config.Refuse, netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen()))
 				}
 			}
@@ -62,7 +65,9 @@ func Serve(ctx context.Context, o Options) error {
 		fmt.Fprintf(o.Ready, "listening %s\n", ln.Addr())
 	}
 	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -71,5 +76,8 @@ func Serve(ctx context.Context, o Options) error {
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	// Serve returns as soon as the listener closes: the requests in flight
+	// get their grace, and their log lines, before the process goes.
+	<-stopped
 	return nil
 }
