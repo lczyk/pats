@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lczyk/pats/src/sandbox/proxy"
 )
@@ -66,6 +67,10 @@ type CacheRunner interface {
 // cachePort is where the cache listens in its container or instance.
 const cachePort = "8081"
 
+// cacheStopGrace bounds how long a cache gets to finish what is in flight
+// when the run ends: its own shutdown grace and a little more.
+const cacheStopGrace = 5 * time.Second
+
 // StartCache runs the place's cache in a container of the egress proxy's
 // image, started as `pats cache run`, on the engine's default network: where
 // an egress sidecar has its way out and an open sandbox sits. it runs as the
@@ -96,6 +101,11 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 	}
 	var logs *follower
 	stop := func() {
+		// SIGTERM first, so the cache serves out what is in flight and its
+		// log lines reach the follower; then whatever is left goes.
+		bg, done := context.WithTimeout(context.Background(), cacheStopGrace+10*time.Second)
+		_, _ = c.docker(bg, "stop", "-t", strconv.Itoa(int(cacheStopGrace/time.Second)), name)
+		done()
 		_, _ = c.docker(context.Background(), "rm", "-f", name)
 		if logs != nil {
 			logs.stop(c.p.clock, c.p.t.followerGrace)
@@ -190,6 +200,15 @@ func (l *lxd) StartCache(ctx context.Context, cs CacheStart) (*CacheService, err
 	var run *follower
 	stop := func() {
 		if run != nil {
+			// SIGTERM first, and the follower kept until the cache has
+			// exited, so what it served in its grace is logged.
+			bg, done := context.WithTimeout(context.Background(), cacheStopGrace+10*time.Second)
+			_, _ = p.exec(bg, Cmd{Argv: []string{"pkill", "-TERM", "-f", "/usr/local/bin/pats cache run"}, Root: true, Dir: "/"}, io.Discard, io.Discard)
+			done()
+			select {
+			case <-run.done:
+			case <-l.p.clock.After(cacheStopGrace):
+			}
 			run.stop(l.p.clock, l.p.t.followerGrace)
 		}
 		p.Close()

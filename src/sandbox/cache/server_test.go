@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lczyk/assert"
 	"github.com/lczyk/assert/require"
@@ -409,4 +410,53 @@ func TestCutBodyIsAnError(t *testing.T) {
 	for _, l := range lb.lines(t) {
 		assert.Equal(t, l.Result, "bypass", l.URL)
 	}
+}
+
+// trailers reach the client of a passed-through answer, and an answer that
+// declares them is not kept.
+func TestTrailers(t *testing.T) {
+	o := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Trailer", "Digest")
+		io.WriteString(w, "body")
+		w.Header().Set("Digest", "sha=1")
+	}))
+	defer o.Close()
+	host := strings.TrimPrefix(o.URL, "http://")
+	cfg := Config{Policies: map[string]Policy{"p": {Entries: []RawEntry{{Match: host}}, AllowPrivate: true}}}
+	_, lb, purl := newCache(t, cfg)
+	resp, err := client(purl, "", "").Get(o.URL + "/x")
+	require.NoError(t, err)
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+	assert.Equal(t, resp.Trailer.Get("Digest"), "sha=1")
+	assert.EqualArrays(t, results(lb.lines(t)), []string{"bypass/trailer"})
+}
+
+// an origin silent for longer than fetchIdle ends its fetch, and the key is
+// free for the next request.
+func TestFetchIdle(t *testing.T) {
+	old := fetchIdle
+	fetchIdle = 200 * time.Millisecond
+	defer func() { fetchIdle = old }()
+	var n atomic.Int32
+	o := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			w.WriteHeader(200)
+			w.(http.Flusher).Flush()
+			time.Sleep(2 * time.Second) // silent mid-body
+			return
+		}
+		io.WriteString(w, "ok")
+	}))
+	defer o.Close()
+	host := strings.TrimPrefix(o.URL, "http://")
+	cfg := Config{Policies: map[string]Policy{"p": {Entries: []RawEntry{{Match: host}}, AllowPrivate: true}}}
+	_, _, purl := newCache(t, cfg)
+	c := client(purl, "", "")
+	if resp, err := c.Get(o.URL + "/x"); err == nil {
+		io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+	_, body := get(t, c, o.URL+"/x", nil)
+	assert.Equal(t, body, "ok")
 }
