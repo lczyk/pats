@@ -1,0 +1,275 @@
+package eval
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/lczyk/pats/internal/config"
+	"github.com/lczyk/pats/src/sandbox"
+	"github.com/lczyk/pats/src/sandbox/cache"
+)
+
+// runCache is an invocation's caches, one for each place whose selected
+// sandboxes have a cache list (docs/spec/cache-proxy.md).
+type runCache struct {
+	secret  string
+	byPlace map[string]*sandbox.CacheService
+	machine *sandbox.MachineProxy
+	log     *cacheLog
+}
+
+// placeKey names a sandbox's place: its driver and, under lxd, its server.
+func placeKey(sb config.Sandbox) string {
+	d := sb.Driver
+	if d == "" {
+		d = "docker"
+	}
+	return d + "\x00" + sb.Remote
+}
+
+// policyName is the policy a pair's start is scoped to: its sandbox's list,
+// with its task's before it when the task has one.
+func policyName(sb config.Sandbox, t config.Task) string {
+	if len(t.Cache) == 0 {
+		return sb.Name
+	}
+	return sb.Name + "+" + t.Name
+}
+
+// cachePolicy is what a scope may have cached and may reach. the guard
+// mirrors the sandbox: an open docker or podman sandbox reaches private
+// targets itself, an open lxd one has its bridge refuse them, and one with a
+// policy reaches them only with allow-private.
+func cachePolicy(sb config.Sandbox, t config.Task) cache.Policy {
+	p := cache.Policy{Entries: append(append([]cache.RawEntry{}, t.Cache...), sb.Cache...)}
+	switch {
+	case sb.Egress.Set:
+		p.AllowPrivate = sb.Egress.AllowPrivate
+	case sb.Driver == "lxd":
+		p.AllowPrivate = false
+	default:
+		p.AllowPrivate = true
+	}
+	return p
+}
+
+// startCaches starts a cache on each place some selected pair's sandbox
+// with a cache list runs on, before any sandbox of the place starts. nil
+// with none.
+func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPair, lg logw) (*runCache, error) {
+	agents := map[string]config.Agent{}
+	for _, a := range cfg.Agents {
+		agents[a.Name] = a
+	}
+	tasks := map[string]config.Task{}
+	for _, t := range cfg.Tasks {
+		tasks[t.Name] = t
+	}
+	sandboxes := map[string]config.Sandbox{}
+	for _, s := range cfg.Sandboxes {
+		sandboxes[s.Name] = s
+	}
+	configs := map[string]*cache.Config{}
+	places := map[string]config.Sandbox{}
+	var order []string
+	secret, mark := randomHex(32), randomHex(8)
+	for _, p := range pairs {
+		sbID, err := cfg.ResolveSandbox(agents[p.Agent])
+		if err != nil {
+			continue
+		}
+		sb := sandboxes[sbID]
+		if len(sb.Cache) == 0 {
+			continue
+		}
+		key := placeKey(sb)
+		c := configs[key]
+		if c == nil {
+			c = &cache.Config{Secret: secret, Mark: mark, Policies: map[string]cache.Policy{}}
+			configs[key], places[key] = c, sb
+			order = append(order, key)
+		}
+		c.Policies[policyName(sb, tasks[p.Task])] = cachePolicy(sb, tasks[p.Task])
+	}
+	if len(configs) == 0 {
+		return nil, nil
+	}
+	mp, err := sandbox.Machine()
+	if err != nil {
+		return nil, err
+	}
+	rc := &runCache{secret: secret, byPlace: map[string]*sandbox.CacheService{}, machine: mp, log: newCacheLog()}
+	for i, key := range order {
+		sb := places[key]
+		d, err := sandbox.Open(placeOptions(sb))
+		if err != nil {
+			rc.stop()
+			return nil, err
+		}
+		cr, ok := d.(sandbox.CacheRunner)
+		if !ok {
+			rc.stop()
+			return nil, fmt.Errorf("sandbox %q: driver %q runs no cache", sb.Name, sb.Driver)
+		}
+		cfgJSON, err := json.Marshal(configs[key])
+		if err != nil {
+			rc.stop()
+			return nil, err
+		}
+		img := sb.ProxyImage // the pin
+		if img == "" {
+			img, _ = sandbox.ProxyImage(sb.Egress.Image)
+		}
+		svc, err := cr.StartCache(ctx, sandbox.CacheStart{Config: string(cfgJSON), Log: rc.log, ID: fmt.Sprintf("%s-%d", mark, i), Image: img})
+		if err != nil {
+			rc.stop()
+			return nil, fmt.Errorf("sandbox %q: %w", sb.Name, err)
+		}
+		rc.byPlace[key] = svc
+		lg.info("cache on %s: this run only", strings.ReplaceAll(strings.TrimSuffix(key, "\x00"), "\x00", " "))
+	}
+	return rc, nil
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n/2)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// upstream is the machine proxy a pair's start is handed: its place's cache,
+// under a token for its policy and its label. nil when its sandbox caches
+// nothing.
+func (rc *runCache) upstream(sb config.Sandbox, t config.Task, runDir, label string) (*sandbox.MachineProxy, error) {
+	if rc == nil || len(sb.Cache) == 0 {
+		return nil, nil
+	}
+	svc := rc.byPlace[placeKey(sb)]
+	if svc == nil {
+		return nil, nil
+	}
+	scope := filepath.Base(runDir) + "/" + label
+	rc.log.route(filepath.Base(runDir), runDir)
+	user, pass := cache.Token(rc.secret, policyName(sb, t), scope)
+	return svc.Upstream(user, pass, rc.machine)
+}
+
+func (rc *runCache) stop() {
+	if rc == nil {
+		return
+	}
+	for _, s := range rc.byPlace {
+		s.Stop()
+	}
+	rc.log.close()
+}
+
+// cacheLog takes every cache's log and appends each line to the cache.log of
+// the run its scope belongs to: pats is that file's only writer.
+type cacheLog struct {
+	mu      sync.Mutex
+	partial []byte
+	runs    map[string]string   // run name -> run dir
+	files   map[string]*os.File // run dir -> its cache.log
+}
+
+func newCacheLog() *cacheLog {
+	return &cacheLog{runs: map[string]string{}, files: map[string]*os.File{}}
+}
+
+func (l *cacheLog) route(name, dir string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.runs[name] = dir
+}
+
+func (l *cacheLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.partial = append(l.partial, p...)
+	for {
+		i := strings.IndexByte(string(l.partial), '\n')
+		if i < 0 {
+			break
+		}
+		line := l.partial[:i+1]
+		l.partial = l.partial[i+1:]
+		var ln cache.Line
+		if json.Unmarshal(line, &ln) != nil {
+			continue
+		}
+		run, _, _ := strings.Cut(ln.Pair, "/")
+		dir := l.runs[run]
+		if dir == "" {
+			continue
+		}
+		f := l.files[dir]
+		if f == nil {
+			var err error
+			if f, err = os.OpenFile(filepath.Join(dir, "cache.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
+				continue
+			}
+			l.files[dir] = f
+		}
+		_, _ = f.Write(line)
+	}
+	return len(p), nil
+}
+
+func (l *cacheLog) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, f := range l.files {
+		f.Close()
+	}
+	l.files = map[string]*os.File{}
+}
+
+// cacheRecord is a pair's cache record in metadata.json: the count of each
+// result, and the bytes served from a store and fetched.
+type cacheRecord struct {
+	Results map[string]int `json:"results"`
+	Served  int64          `json:"bytes_served"`
+	Fetched int64          `json:"bytes_fetched"`
+}
+
+// readCacheRecord folds the lines of a run's cache.log that are the pair's.
+func readCacheRecord(runDir, label string) *cacheRecord {
+	f, err := os.Open(filepath.Join(runDir, "cache.log"))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	scope := filepath.Base(runDir) + "/" + label
+	var r *cacheRecord
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for sc.Scan() {
+		var ln cache.Line
+		if json.Unmarshal(sc.Bytes(), &ln) != nil || ln.Pair != scope {
+			continue
+		}
+		if r == nil {
+			r = &cacheRecord{Results: map[string]int{}}
+		}
+		r.Results[ln.Result]++
+		switch ln.Result {
+		case "hit", "shared":
+			r.Served += ln.Bytes
+		case "miss", "replaced", "bypass":
+			r.Fetched += ln.Bytes
+		}
+	}
+	return r
+}
+
+var _ io.Writer = (*cacheLog)(nil)

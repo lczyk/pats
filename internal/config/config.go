@@ -18,6 +18,7 @@ import (
 
 	"github.com/lczyk/pats/internal/machine"
 	"github.com/lczyk/pats/src/sandbox"
+	"github.com/lczyk/pats/src/sandbox/cache"
 	"github.com/lczyk/pats/src/sandbox/proxy"
 	"gopkg.in/yaml.v3"
 )
@@ -86,6 +87,9 @@ type Sandbox struct {
 	Profiles []string          `yaml:"profiles"`
 	Config   map[string]string `yaml:"config"`
 	Egress   Egress            `yaml:"egress"` // outbound network policy (absent: open)
+	// Cache names what the run's cache may keep for this sandbox's pairs
+	// (docs/spec/cache-proxy.md). nil: the sandbox does not use the cache.
+	Cache []cache.RawEntry `yaml:"cache"`
 	// Env goes into the sandboxed agent's environment, under what pats sets
 	// itself. the escape hatch for a tool the egress tls contract misses
 	// (e.g. DENO_CERT=/sbx-ca/bundle.pem).
@@ -276,6 +280,7 @@ type Task struct {
 	Timeout    string            `yaml:"timeout"`            // per-pair wall-clock limit (e.g. "15m"); "" -> 10m default; "0" -> none
 	Env        map[string]string `yaml:"env"`                // exported to the task's host scripts
 	Egress     TaskEgress        `yaml:"egress"`             // unioned over the sandbox's lists for this task's pairs
+	Cache      []cache.RawEntry  `yaml:"cache"`              // asked before the sandbox's, for this task's pairs
 	// StepSandbox is the sandbox the host steps (stage, prompt-cmd, collect)
 	// run in; "" runs them on the host. StepEnv names host variables passed
 	// into it. see docs/spec/step-sandbox.md.
