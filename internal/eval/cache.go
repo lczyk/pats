@@ -2,6 +2,7 @@ package eval
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -37,12 +38,13 @@ func placeKey(sb config.Sandbox) string {
 }
 
 // policyName is the policy a pair's start is scoped to: its sandbox's list,
-// with its task's before it when the task has one.
+// with its task's before it when the task has one. a "/" is in no name, so
+// two pairs of names never make one policy's.
 func policyName(sb config.Sandbox, t config.Task) string {
 	if len(t.Cache) == 0 {
 		return sb.Name
 	}
-	return sb.Name + "+" + t.Name
+	return sb.Name + "/" + t.Name
 }
 
 // cachePolicy is what a scope may have cached and may reach. the guard
@@ -125,11 +127,11 @@ func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPai
 			rc.stop()
 			return nil, err
 		}
-		img := sb.ProxyImage // the pin
+		img := sb.ProxyImage // the pin: an image id, or under lxd a fingerprint
 		if img == "" {
 			img, _ = sandbox.ProxyImage(sb.Egress.Image)
 		}
-		svc, err := cr.StartCache(ctx, sandbox.CacheStart{Config: string(cfgJSON), Log: rc.log, ID: fmt.Sprintf("%s-%d", mark, i), Image: img})
+		svc, err := cr.StartCache(ctx, sandbox.CacheStart{Config: string(cfgJSON), Log: rc.log.source(), ID: fmt.Sprintf("%s-%d", mark, i), Image: img})
 		if err != nil {
 			rc.stop()
 			return nil, fmt.Errorf("sandbox %q: %w", sb.Name, err)
@@ -239,12 +241,13 @@ func (r *cacheRecord) add(ln cache.Line) {
 }
 
 // cacheLog takes every cache's log and appends each line to the cache.log of
-// the run its scope belongs to: pats is that file's only writer.
+// the run its scope belongs to: pats is that file's only writer. each cache
+// writes through a source of its own, which frames its stream into lines, so
+// two caches' output never interleaves within one.
 type cacheLog struct {
-	mu      sync.Mutex
-	partial []byte
-	runs    map[string]string   // run name -> run dir
-	files   map[string]*os.File // run dir -> its cache.log
+	mu    sync.Mutex
+	runs  map[string]string   // run name -> run dir
+	files map[string]*os.File // run dir -> its cache.log
 }
 
 func newCacheLog() *cacheLog {
@@ -257,37 +260,47 @@ func (l *cacheLog) route(name, dir string) {
 	l.runs[name] = dir
 }
 
-func (l *cacheLog) Write(p []byte) (int, error) {
+// source is a writer for one cache's log.
+func (l *cacheLog) source() io.Writer { return &logSource{l: l} }
+
+type logSource struct {
+	l       *cacheLog
+	partial []byte
+}
+
+func (s *logSource) Write(p []byte) (int, error) {
+	s.partial = append(s.partial, p...)
+	for {
+		i := bytes.IndexByte(s.partial, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		s.l.line(s.partial[:i+1])
+		s.partial = s.partial[i+1:]
+	}
+}
+
+func (l *cacheLog) line(line []byte) {
+	var ln cache.Line
+	if json.Unmarshal(line, &ln) != nil {
+		return
+	}
+	run, _, _ := strings.Cut(ln.Pair, "/")
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.partial = append(l.partial, p...)
-	for {
-		i := strings.IndexByte(string(l.partial), '\n')
-		if i < 0 {
-			break
-		}
-		line := l.partial[:i+1]
-		l.partial = l.partial[i+1:]
-		var ln cache.Line
-		if json.Unmarshal(line, &ln) != nil {
-			continue
-		}
-		run, _, _ := strings.Cut(ln.Pair, "/")
-		dir := l.runs[run]
-		if dir == "" {
-			continue
-		}
-		f := l.files[dir]
-		if f == nil {
-			var err error
-			if f, err = os.OpenFile(filepath.Join(dir, "cache.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
-				continue
-			}
-			l.files[dir] = f
-		}
-		_, _ = f.Write(line)
+	dir := l.runs[run]
+	if dir == "" {
+		return
 	}
-	return len(p), nil
+	f := l.files[dir]
+	if f == nil {
+		var err error
+		if f, err = os.OpenFile(filepath.Join(dir, "cache.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
+			return
+		}
+		l.files[dir] = f
+	}
+	_, _ = f.Write(line)
 }
 
 func (l *cacheLog) close() {
@@ -306,5 +319,3 @@ type cacheRecord struct {
 	Served  int64          `json:"bytes_served"`
 	Fetched int64          `json:"bytes_fetched"`
 }
-
-var _ io.Writer = (*cacheLog)(nil)

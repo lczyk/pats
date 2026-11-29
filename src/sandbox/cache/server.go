@@ -66,6 +66,10 @@ func mac(secret, user string) string {
 type scope struct {
 	entries []Entry
 	up      proxy.Upstream
+	// reach names what the scope may dial, which partitions the store: an
+	// object one scope fetched from where another may not reach is never the
+	// other's, since a hit dials nothing for the guard to refuse.
+	reach string
 }
 
 // Server is the cache.
@@ -105,7 +109,11 @@ func New(cfg Config, dir string, chain *proxy.Chain, log io.Writer) (*Server, er
 			return nil, fmt.Errorf("policy %s: %w", name, err)
 		}
 		g := &proxy.Guard{AllowPrivate: p.AllowPrivate, Refuse: cfg.Refuse}
-		s.scopes[name] = &scope{entries: es, up: proxy.NewUpstream(g, chain, nil, true)}
+		reach := "public"
+		if p.AllowPrivate {
+			reach = "private"
+		}
+		s.scopes[name] = &scope{entries: es, up: proxy.NewUpstream(g, chain, nil, true), reach: reach}
 	}
 	if err := s.store.Open(); err != nil {
 		return nil, fmt.Errorf("store: %w", err)
@@ -250,7 +258,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 		s.record(line)
 	}
 
-	key, covered, why := s.walk(sc, q)
+	key, covered, why := s.walk(sc, q, req.URL)
 	if !covered {
 		if why != "" {
 			line.Result, line.Reason = "bypass", why
@@ -266,7 +274,13 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 		s.pass(w, req, sc, &line)
 		return
 	}
-	if req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" || req.URL.User != nil {
+	// any field at all, empty or not: an origin may read the second of two.
+	if _, ok := req.Header["Authorization"]; ok || req.URL.User != nil {
+		line.Result, line.Reason = "bypass", "credentials"
+		s.pass(w, req, sc, &line)
+		return
+	}
+	if _, ok := req.Header["Cookie"]; ok {
 		line.Result, line.Reason = "bypass", "credentials"
 		s.pass(w, req, sc, &line)
 		return
@@ -281,7 +295,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 		s.pass(w, req, sc, &line)
 		return
 	}
-	key = key + "\x00" + req.Header.Get("Accept-Encoding")
+	key = sc.reach + "\x00" + key + "\x00" + strings.Join(req.Header.Values("Accept-Encoding"), ",")
 
 	for {
 		if obj, err := s.store.Get(key); err == nil {
@@ -319,6 +333,12 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 				s.mu.Unlock()
 				close(f.done)
 			}()
+			// another fetch may have put it in place between the miss and
+			// this one leading.
+			if obj, err := s.store.Get(key); err == nil {
+				s.answer(w, req, obj, &line, "shared")
+				return
+			}
 			if full {
 				line.Result, line.Reason = "bypass", "disk-full"
 				s.pass(w, req, sc, &line)
@@ -347,7 +367,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 
 // walk asks the scope's entries in order: the first that covers the request
 // names its key. why is a failure that ended the walk.
-func (s *Server) walk(sc *scope, q proxy.Req) (key string, covered bool, why string) {
+func (s *Server) walk(sc *scope, q proxy.Req, u *url.URL) (key string, covered bool, why string) {
 	for _, e := range sc.entries {
 		ok, werr := e.e.Admits(q)
 		if werr != "" {
@@ -357,7 +377,7 @@ func (s *Server) walk(sc *scope, q proxy.Req) (key string, covered bool, why str
 			continue
 		}
 		if e.key == nil {
-			return defaultKey(q), true, ""
+			return defaultKey(q, u), true, ""
 		}
 		k := &starlib.Once{Name: "out.key"}
 		out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"key": k.Builtin()})
@@ -382,13 +402,16 @@ func hashText(s string) string {
 }
 
 // defaultKey is the request's url, one reading of where it goes: the scheme,
-// the host as a policy compares it, the port always written, the path and
-// the query as sent.
-func defaultKey(q proxy.Req) string {
+// the host as a policy compares it, the port always written, the path as sent
+// (escapes kept: "/a%2Fb" is not "/a/b" to every origin) and the query as
+// sent, an empty one apart from none.
+func defaultKey(q proxy.Req, u *url.URL) string {
 	h, _ := proxy.NormalizeHost(q.Host)
-	u := url.URL{Scheme: q.Scheme, Host: net.JoinHostPort(h, strconv.Itoa(int(q.Port))), RawQuery: q.RawQuery}
-	u.RawPath, u.Path = "", q.Path
-	return "url:" + u.String()
+	k := "url:" + q.Scheme + "://" + net.JoinHostPort(h, strconv.Itoa(int(q.Port))) + u.EscapedPath()
+	if u.ForceQuery || u.RawQuery != "" {
+		k += "?" + u.RawQuery
+	}
+	return k
 }
 
 func hostPort(u *url.URL) (string, uint16) {
@@ -516,7 +539,9 @@ func storable(resp *http.Response) string {
 // (docs/spec/fizz/cache_hold.fizz).
 func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line) {
 	start := time.Now()
-	resp, err := s.origin(req.Context(), req, sc)
+	// the fetch is the waiting requests' too: its first asker going away
+	// does not end it.
+	resp, err := s.origin(context.WithoutCancel(req.Context()), req, sc)
 	if err != nil {
 		line.Result, line.Reason = "failed", failReason(err, "")
 		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
@@ -560,8 +585,8 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 				ow.Abort()
 				line.Result, line.Reason = "bypass", "disk-full"
 				// the object is lost: this request is cut short, as a
-				// failed fetch cuts its requests.
-				return
+				// failed fetch cuts its requests, and its client is told.
+				panic(http.ErrAbortHandler)
 			}
 			if held != nil && !clientGone {
 				if _, err := w.Write(held); err != nil {
@@ -577,13 +602,13 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		if rerr != nil {
 			ow.Abort()
 			line.Result, line.Reason, line.Bytes = "bypass", "incomplete", sent
-			return
+			panic(http.ErrAbortHandler)
 		}
 	}
 	if resp.ContentLength >= 0 && ow.body != resp.ContentLength {
 		ow.Abort()
 		line.Result, line.Reason, line.Bytes = "bypass", "incomplete", sent
-		return
+		panic(http.ErrAbortHandler)
 	}
 	fetchMS := time.Since(start).Milliseconds()
 	put, err := ow.Commit(Head{Status: resp.StatusCode, Header: header, URL: req.URL.String(),
@@ -591,7 +616,7 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 	if err != nil {
 		s.diskFull()
 		line.Result, line.Reason, line.Bytes = "bypass", "disk-full", sent
-		return // cut short: the last bytes are never sent without the object in place
+		panic(http.ErrAbortHandler) // cut short: the last bytes are never sent without the object in place
 	}
 	if !put {
 		// another cache of the invocation put it first: what this one holds

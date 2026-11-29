@@ -78,6 +78,13 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 	if err := c.o.machineCheck(c.driver); err != nil {
 		return nil, err
 	}
+	// the store is a temp dir of the user's, 0700: an engine that runs the
+	// cache's uid as another on the host cannot open it.
+	if remaps, err := c.RemapsUIDs(ctx); err != nil {
+		return nil, err
+	} else if remaps {
+		return nil, fmt.Errorf("cache: %s maps uids (rootless or userns-remap), which the cache's store does not take yet", c.driver)
+	}
 	name := namePrefix + "cache-" + cs.ID
 	store, err := c.p.mkTemp(namePrefix + "cache-")
 	if err != nil {
@@ -141,7 +148,10 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 		return nil, fmt.Errorf("cache: %s: %w", name, err)
 	}
 	out, err := c.docker(ctx, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", name)
-	ip := strings.TrimSpace(strings.Fields(out + " ")[0])
+	ip := ""
+	if f := strings.Fields(out); len(f) > 0 {
+		ip = f[0]
+	}
 	if err != nil || net.ParseIP(ip) == nil {
 		stop()
 		return nil, errors.Join(fmt.Errorf("cache: %s has no address on %s", name, c.defaultNetwork()), err)
@@ -164,9 +174,13 @@ func (l *lxd) StartCache(ctx context.Context, cs CacheStart) (*CacheService, err
 	if err := l.o.machineCheck("lxd"); err != nil {
 		return nil, err
 	}
-	img, _, err := l.proxyImage(ctx, false, nil)
-	if err != nil {
-		return nil, fmt.Errorf("cache: proxy image: %w", final(err))
+	// the pinned proxy image, else this pats's own, made as a pair's would be.
+	img := cs.Image
+	if img == "" {
+		var err error
+		if img, _, err = l.proxyImage(ctx, false, nil); err != nil {
+			return nil, fmt.Errorf("cache: proxy image: %w", final(err))
+		}
 	}
 	uplink, err := l.uplink(ctx)
 	if err != nil {
