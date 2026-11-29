@@ -1,7 +1,8 @@
 # a cache proxy for a run
 
-status: proposed. builds on `chained-egress.md` (the cache is an upstream pats starts itself) and shares its entry
-grammar with `docs/egress.md`, `egress-except.md` and `egress-when.md`.
+status: step 1 of "in steps" implemented, with the departures "as built" lists at the end. builds on
+`chained-egress.md` (the cache is an upstream pats starts itself) and shares its entry grammar with
+`docs/egress.md`, `egress-except.md` and `egress-when.md`.
 
 ## problem
 
@@ -751,3 +752,20 @@ the grammar above, and a config that writes one is refused.
 - the record: each `result` in `cache.log`, a pair's totals, the closing line, `pats cache check` giving what the
   cache then does.
 - the snap: a pair through a cache under docker and under lxd, and `--cache-dir` outside its reach refused.
+
+## as built
+
+step 1, on branch `cache-proxy`:
+
+- **in**: `cache:` on a sandbox and a task, entries as hosts with an optional `key`; one cache a place under docker,
+  podman and lxd, from the proxy image, started before the first pair and stopped at the end; scopes by an hmac
+  token; the guard per scope, with pats's egress pool and the cache's own address refused; one fetch for a key
+  inside a cache, the object put in place before its first asker's last byte; the store rules, `HEAD`, one range
+  and a conditional request from an object; `cache.log` routed into each run dir and each pair's record written once
+  the caches' logs are drained; `pats cache run`.
+- **departures**: a request that waits on another's fetch gets the object once it is whole, not as it grows.
+  several ranges are answered from the object (net/http's `ServeContent`), not sent to the origin. the record has no
+  entries in force or store path yet. the run's closing line and `pats report` say nothing of the cache yet.
+- **not yet**: tls termination and url entries (step 2), `--cache-dir`, its lock, the hold across caches and the
+  check across runs (step 3), `when` (step 4, the starlark is there), bwrap and the host driver, `pats cache check`
+  and `log`, lxd's sudo `env_keep`, a judge's and a step's scopes, the harness-host check at load.
