@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -46,6 +48,13 @@ type Config struct {
 	// Refuse lists ranges never dialled, whatever a policy allows: pats's
 	// egress pool, the cache's own listener.
 	Refuse []netip.Prefix `json:"refuse,omitempty"`
+	// CACert and CAKey are the cache's CA, pem, for the hosts a url entry
+	// terminates. they travel by env, apart from the rest.
+	CACert string `json:"-"`
+	CAKey  string `json:"-"`
+	// Roots are certificates an origin may be vouched for by besides the
+	// system's: the machine proxy's, behind one that inspects tls. pem.
+	Roots string `json:"-"`
 }
 
 // Token is the credential a scope's sandbox is handed, in its proxy url:
@@ -75,6 +84,8 @@ type scope struct {
 // Server is the cache.
 type Server struct {
 	cfg    Config
+	signer *proxy.Signer // nil: no CA, no host terminated
+	hello  time.Duration // helloWait, but for a test
 	scopes map[string]*scope
 	store  *Store
 	log    io.Writer
@@ -89,6 +100,7 @@ type Server struct {
 // on.
 type fetch struct {
 	done chan struct{}
+	why  string // why it stored nothing, for the requests that waited on it
 }
 
 // New compiles cfg's policies and opens the store at dir.
@@ -99,9 +111,26 @@ func New(cfg Config, dir string, chain *proxy.Chain, log io.Writer) (*Server, er
 	if cfg.Secret == "" && len(cfg.Policies) > 1 {
 		return nil, errors.New("several policies need a secret to tell their scopes apart")
 	}
-	s := &Server{cfg: cfg, scopes: map[string]*scope{}, store: &Store{Dir: dir}, log: log, inflight: map[string]*fetch{}}
+	s := &Server{cfg: cfg, scopes: map[string]*scope{}, store: &Store{Dir: dir}, log: log, inflight: map[string]*fetch{}, hello: helloWait}
 	if s.log == nil {
 		s.log = io.Discard
+	}
+	if cfg.CACert != "" {
+		var err error
+		if s.signer, err = proxy.NewSigner(cfg.CACert, cfg.CAKey); err != nil {
+			return nil, fmt.Errorf("ca: %w", err)
+		}
+	}
+	var tlsConf *tls.Config
+	if cfg.Roots != "" {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM([]byte(cfg.Roots)) {
+			return nil, errors.New("roots: no certificates")
+		}
+		tlsConf = &tls.Config{RootCAs: pool}
 	}
 	for name, p := range cfg.Policies {
 		es, err := ParseList(p.Entries)
@@ -113,7 +142,11 @@ func New(cfg Config, dir string, chain *proxy.Chain, log io.Writer) (*Server, er
 		if p.AllowPrivate {
 			reach = "private"
 		}
-		s.scopes[name] = &scope{entries: es, up: proxy.NewUpstream(g, chain, nil, true), reach: reach}
+		sc := &scope{entries: es, up: proxy.NewUpstream(g, chain, tlsConf, true), reach: reach}
+		if sc.terminatesAny() && s.signer == nil {
+			return nil, fmt.Errorf("policy %s: a url entry terminates tls, which needs the cache's CA", name)
+		}
+		s.scopes[name] = sc
 	}
 	if err := s.store.Open(); err != nil {
 		return nil, fmt.Errorf("store: %w", err)
@@ -178,20 +211,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	req.Header.Del("Proxy-Authorization")
 	if req.Method == http.MethodConnect {
-		s.tunnel(w, req, sc)
+		s.tunnel(w, req, sc, label)
 		return
 	}
 	if req.URL.Scheme != "http" || req.URL.Host == "" {
 		http.Error(w, "a proxy request names its url", http.StatusBadRequest)
 		return
 	}
-	s.serve(w, req, sc, label)
+	s.serve(w, req, sc, label, "http")
 }
 
 // tunnel pipes a CONNECT the cache does not terminate: it checks the dial and
 // copies bytes.
-func (s *Server) tunnel(w http.ResponseWriter, req *http.Request, sc *scope) {
-	up, err := sc.up.Dial(req.Context(), "tcp", req.Host)
+func (s *Server) tunnel(w http.ResponseWriter, req *http.Request, sc *scope, label string) {
+	host, port, ok := splitHostPort(req.Host)
+	if !ok {
+		http.Error(w, "a CONNECT names a host and a port", http.StatusBadRequest)
+		return
+	}
+	target := net.JoinHostPort(host, strconv.Itoa(int(port)))
+	if sc.terminates(host, port) {
+		s.terminate(w, req, sc, label, host, port)
+		return
+	}
+	up, err := sc.up.Dial(req.Context(), "tcp", target)
 	if err != nil {
 		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
 		return
@@ -263,10 +306,10 @@ func endToEnd(h http.Header) http.Header {
 
 // serve answers a plain http request: from the store, by a fetch it stores,
 // or passed to its origin as with no cache.
-func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, label string) {
+func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, label, scheme string) {
 	start := time.Now()
 	host, port := hostPort(req.URL)
-	q := proxy.Req{Host: host, Port: port, Method: req.Method, Scheme: "http", Path: req.URL.Path, RawQuery: req.URL.RawQuery, Header: req.Header}
+	q := proxy.Req{Host: host, Port: port, Method: req.Method, Scheme: scheme, Path: req.URL.Path, RawQuery: req.URL.RawQuery, Header: req.Header}
 	line := Line{Pair: label, Method: req.Method, URL: req.URL.Redacted()}
 	finish := func() {
 		line.TS = start.UTC().Format("2006-01-02T15:04:05.000Z07:00")
@@ -293,6 +336,13 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 	// any field at all, empty or not: an origin may read the second of two.
 	if _, ok := req.Header["Authorization"]; ok || req.URL.User != nil {
 		line.Result, line.Reason = "bypass", "credentials"
+		s.pass(w, req, sc, &line)
+		return
+	}
+	// a browser's cross-origin request: its answer is the origin's for that
+	// origin, which a stored one for none would not be.
+	if _, ok := req.Header["Origin"]; ok {
+		line.Result, line.Reason = "bypass", "origin"
 		s.pass(w, req, sc, &line)
 		return
 	}
@@ -347,6 +397,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 			// when its answer turns out to be one they must ask for
 			// themselves. a newer fetch of the key is never removed.
 			release := sync.OnceFunc(func() {
+				f.why = line.Reason // whatever ended it: an abort's too
 				s.mu.Lock()
 				if s.inflight[key] == f {
 					delete(s.inflight, key)
@@ -380,8 +431,11 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 			return
 		}
 		// the fetch stored nothing: this request asks for itself, as with no
-		// cache.
-		line.Result, line.Reason = "bypass", "status"
+		// cache, for the reason that fetch had.
+		line.Result, line.Reason = "bypass", f.why
+		if line.Reason == "" {
+			line.Reason = "failed"
+		}
 		s.pass(w, req, sc, &line)
 		return
 	}
@@ -438,6 +492,9 @@ func defaultKey(q proxy.Req, u *url.URL) string {
 
 func hostPort(u *url.URL) (string, uint16) {
 	port := uint16(80)
+	if u.Scheme == "https" {
+		port = 443
+	}
 	if p := u.Port(); p != "" {
 		if n, err := strconv.ParseUint(p, 10, 16); err == nil {
 			port = uint16(n)
@@ -545,6 +602,8 @@ func failReason(err error, had string) string {
 	return "dial"
 }
 
+var mootVary = map[string]bool{"Accept-Encoding": true, "Authorization": true, "Cookie": true, "Origin": true}
+
 // storable says why an answer may not be kept, or "" when it may.
 func storable(resp *http.Response) string {
 	switch {
@@ -557,15 +616,22 @@ func storable(resp *http.Response) string {
 	case strings.Contains(strings.ToLower(strings.Join(resp.Header.Values("Cache-Control"), ",")), "no-store"):
 		return "no-store"
 	}
+	// a field no stored request carries makes no difference to what is
+	// stored: Authorization, Cookie and Origin send a request past the
+	// store, and Accept-Encoding is in the key.
 	for _, v := range resp.Header.Values("Vary") {
 		for _, f := range strings.Split(v, ",") {
-			if f = strings.TrimSpace(f); f != "" && !strings.EqualFold(f, "Accept-Encoding") {
+			if f = strings.TrimSpace(f); f != "" && !mootVary[http.CanonicalHeaderKey(f)] {
 				return "vary"
 			}
 		}
 	}
 	return ""
 }
+
+// helloWait is how long a client on a terminated port may wait before it
+// speaks, and still be taken for tls.
+const helloWait = 2 * time.Second
 
 // fetchIdle is how long a shared fetch's origin may be silent.
 var fetchIdle = time.Minute
@@ -717,3 +783,130 @@ func (s *Server) diskFull() {
 
 // Size is how much the store holds.
 func (s *Server) Size() int64 { return s.store.Size() }
+
+// terminates says whether the scope terminates host's tls on port: some url
+// entry of its names the host there.
+func (sc *scope) terminates(host string, port uint16) bool {
+	for _, e := range sc.entries {
+		if e.e.URL() && e.e.Covers(host, port) {
+			return true
+		}
+	}
+	return false
+}
+
+func (sc *scope) terminatesAny() bool {
+	for _, e := range sc.entries {
+		if e.e.URL() {
+			return true
+		}
+	}
+	return false
+}
+
+// splitHostPort splits a CONNECT target or a Host: 443 when no port is
+// written, and not ok for a port that is not one.
+func splitHostPort(hp string) (string, uint16, bool) {
+	h, p, err := net.SplitHostPort(hp)
+	if err != nil {
+		if strings.Contains(strings.TrimSuffix(strings.TrimPrefix(hp, "["), "]"), ":") && !strings.HasPrefix(hp, "[") {
+			return "", 0, false
+		}
+		return strings.TrimSuffix(strings.TrimPrefix(hp, "["), "]"), 443, hp != ""
+	}
+	n, err := strconv.ParseUint(p, 10, 16)
+	if err != nil || n == 0 {
+		return "", 0, false
+	}
+	return h, uint16(n), true
+}
+
+// terminate answers a CONNECT to a host a url entry names: a leaf from the
+// cache's CA for that host, and each request on the connection served as a
+// plain one is, under https. a client whose first bytes are not tls is piped
+// to the origin untouched, as what the cache does not read it does not keep.
+func (s *Server) terminate(w http.ResponseWriter, req *http.Request, sc *scope, label, host string, port uint16) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "no tunnel here", http.StatusInternalServerError)
+		return
+	}
+	raw, rw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	if _, err := raw.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
+		raw.Close()
+		return
+	}
+	br := rw.Reader
+	// a tls client speaks first, at once. one that says nothing for a while
+	// waits on its server (smtp, ssh) and is piped.
+	_ = raw.SetReadDeadline(time.Now().Add(s.hello))
+	first, err := br.Peek(3)
+	_ = raw.SetReadDeadline(time.Time{})
+	var ne net.Error
+	if err != nil && !(errors.As(err, &ne) && ne.Timeout()) {
+		raw.Close()
+		return
+	}
+	conn := proxy.BufConn(raw, br)
+	if err != nil || first[0] != 0x16 || first[1] != 0x03 || first[2] > 0x04 { // no tls handshake record: piped as it is
+		// the request's context ended at the hijack.
+		s.pipe(context.WithoutCancel(req.Context()), conn, sc, net.JoinHostPort(host, strconv.Itoa(int(port))))
+		return
+	}
+	want, err := proxy.NormalizeHost(host)
+	if err != nil {
+		raw.Close()
+		return
+	}
+	tconn := tls.Server(conn, &tls.Config{
+		GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if chi.ServerName != "" {
+				if got, err := proxy.NormalizeHost(chi.ServerName); err != nil || got != want {
+					return nil, errors.New("sni does not name the CONNECT host")
+				}
+			}
+			return s.signer.Leaf(want)
+		},
+		NextProtos: []string{"http/1.1"},
+	})
+	_ = raw.SetDeadline(time.Now().Add(30 * time.Second))
+	if err := tconn.Handshake(); err != nil {
+		tconn.Close()
+		return
+	}
+	_ = raw.SetDeadline(time.Time{})
+	proxy.ServeConn(tconn, 2*time.Minute, http.HandlerFunc(func(w http.ResponseWriter, inner *http.Request) {
+		// every request names the host and port its connection was opened
+		// for.
+		ih, ip, ok := splitHostPort(inner.Host)
+		if n, err := proxy.NormalizeHost(ih); !ok || err != nil || n != want || ip != port {
+			http.Error(w, "the request names another host than its connection", http.StatusMisdirectedRequest)
+			return
+		}
+		inner.URL.Scheme, inner.URL.Host = "https", net.JoinHostPort(host, strconv.Itoa(int(port)))
+		if port == 443 {
+			inner.URL.Host = strings.TrimSuffix(inner.URL.Host, ":443")
+		}
+		inner.Host = inner.URL.Host
+		s.serve(w, inner, sc, label, "https")
+	}))
+}
+
+// pipe copies a connection the cache does not read to target and back.
+func (s *Server) pipe(ctx context.Context, conn net.Conn, sc *scope, target string) {
+	up, err := sc.up.Dial(ctx, "tcp", target)
+	if err != nil {
+		conn.Close()
+		return
+	}
+	done := make(chan struct{}, 2)
+	go func() { io.Copy(up, conn); closeWrite(up); done <- struct{}{} }()
+	go func() { io.Copy(conn, up); closeWrite(conn); done <- struct{}{} }()
+	<-done
+	<-done
+	conn.Close()
+	up.Close()
+}

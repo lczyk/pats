@@ -31,6 +31,8 @@ type CacheRunCommand struct {
 	Listen       string `long:"listen" description:"listen address (env PATS_CACHE_LISTEN; default 127.0.0.1:8081 with --policy, else :8081)"`
 	Log          string `long:"log" description:"log path, one json line per request an entry covered (default stdout)"`
 	AllowPrivate bool   `long:"allow-private" description:"with --policy: dial private, loopback and link-local targets"`
+	CACert       string `long:"ca-cert" description:"CA cert for the hosts a url entry terminates: a pem file, or the pem itself (env PATS_CACHE_CA_CERT)"`
+	CAKey        string `long:"ca-key" description:"its key (env PATS_CACHE_CA_KEY)"`
 }
 
 func (c *CacheRunCommand) Execute(args []string) error {
@@ -68,6 +70,9 @@ func (c *CacheRunCommand) Execute(args []string) error {
 		}
 		o.Config.Refuse = append(o.Config.Refuse, pfx)
 	}
+	o.Config.CACert = firstOf(c.CACert, os.Getenv("PATS_CACHE_CA_CERT"))
+	o.Config.CAKey = firstOf(c.CAKey, os.Getenv("PATS_CACHE_CA_KEY"))
+	o.Config.Roots = os.Getenv("PATS_CACHE_ROOTS")
 	o.Listen = firstOf(c.Listen, os.Getenv("PATS_CACHE_LISTEN"))
 	if o.Listen == "" && c.Policy != "" {
 		// standalone, no token is asked for: this machine's alone unless

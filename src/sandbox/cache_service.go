@@ -29,12 +29,16 @@ type CacheStart struct {
 	// Image is the proxy image the cache runs from: the place's pinned one.
 	// "": the published proxy image of this pats.
 	Image string
+	// CACert and CAKey are the cache's CA, pem, for the hosts a url entry
+	// terminates; "" for none. they travel by env, never a command line.
+	CACert, CAKey string
 }
 
 // CacheService is a running cache: where the sandboxes of its place reach
 // it, and how it stops.
 type CacheService struct {
 	Host string // host:port, as a sandbox of the place dials it
+	CA   string // the cache's CA certificate, pem; "" when it terminates nothing
 	stop func()
 }
 
@@ -48,7 +52,10 @@ func (s *CacheService) Stop() {
 
 // Upstream is the machine proxy a start of the place is handed: the cache,
 // under the scope's credential, with the machine's trust beside it, since a
-// proxy the cache chains through may inspect tls.
+// proxy the cache chains through may inspect tls, and the cache's own CA
+// when it terminates a host. that trust reaches every sandbox behind the
+// cache and a pair's own egress proxy's roots by the path a machine proxy's
+// does.
 func (s *CacheService) Upstream(user, password string, machine *MachineProxy) (*MachineProxy, error) {
 	u := &url.URL{Scheme: "http", Host: s.Host, User: url.UserPassword(user, password)}
 	// a server the agent starts in its own sandbox is not the cache's to dial.
@@ -56,7 +63,11 @@ func (s *CacheService) Upstream(user, password string, machine *MachineProxy) (*
 	if err != nil {
 		return nil, err
 	}
-	return &MachineProxy{Chain: c, Trust: machine.trust()}, nil
+	trust := machine.trust()
+	if s.CA != "" {
+		trust = append(append(append([]byte{}, trust...), '\n'), s.CA...)
+	}
+	return &MachineProxy{Chain: c, Trust: trust}, nil
 }
 
 // CacheRunner is a driver that can run a place's cache.
@@ -132,9 +143,12 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 		return nil, err
 	}
 	env := mergeEnv(c.o.Machine.chain().Env(), map[string]string{
-		"PATS_CACHE_CONFIG": cs.Config,
-		"PATS_CACHE_LISTEN": ":" + cachePort,
-		"PATS_CACHE_STORE":  "/store",
+		"PATS_CACHE_CONFIG":  cs.Config,
+		"PATS_CACHE_CA_CERT": cs.CACert,
+		"PATS_CACHE_CA_KEY":  cs.CAKey,
+		"PATS_CACHE_ROOTS":   string(c.o.Machine.trust()),
+		"PATS_CACHE_LISTEN":  ":" + cachePort,
+		"PATS_CACHE_STORE":   "/store",
 		// never another pair's sidecar or agent, whatever a scope reaches.
 		"PATS_CACHE_REFUSE": pool.String(),
 	})
@@ -166,7 +180,7 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 		stop()
 		return nil, errors.Join(fmt.Errorf("cache: %s has no address on %s", name, c.defaultNetwork()), err)
 	}
-	return &CacheService{Host: net.JoinHostPort(ip, cachePort), stop: stop}, nil
+	return &CacheService{Host: net.JoinHostPort(ip, cachePort), CA: cs.CACert, stop: stop}, nil
 }
 
 // lxdCacheStore is the cache's store in its instance: the run's own, gone
@@ -258,10 +272,13 @@ func (l *lxd) StartCache(ctx context.Context, cs CacheStart) (*CacheService, err
 		return nil, err
 	}
 	env := mergeEnv(l.o.Machine.chain().Env(), map[string]string{
-		"PATS_CACHE_CONFIG": cs.Config,
-		"PATS_CACHE_LISTEN": net.JoinHostPort(ip.String(), cachePort),
-		"PATS_CACHE_STORE":  lxdCacheStore,
-		"PATS_CACHE_REFUSE": pool.String(),
+		"PATS_CACHE_CONFIG":  cs.Config,
+		"PATS_CACHE_CA_CERT": cs.CACert,
+		"PATS_CACHE_CA_KEY":  cs.CAKey,
+		"PATS_CACHE_ROOTS":   string(l.o.Machine.trust()),
+		"PATS_CACHE_LISTEN":  net.JoinHostPort(ip.String(), cachePort),
+		"PATS_CACHE_STORE":   lxdCacheStore,
+		"PATS_CACHE_REFUSE":  pool.String(),
 	})
 	log := cs.Log
 	if log == nil {
@@ -285,7 +302,7 @@ func (l *lxd) StartCache(ctx context.Context, cs CacheStart) (*CacheService, err
 		stop()
 		return nil, fmt.Errorf("cache: %s: %w", p.name, err)
 	}
-	return &CacheService{Host: net.JoinHostPort(ip.String(), cachePort), stop: stop}, nil
+	return &CacheService{Host: net.JoinHostPort(ip.String(), cachePort), CA: cs.CACert, stop: stop}, nil
 }
 
 // uplinkAddr reads the address out of `ip -4 -o addr show` output.

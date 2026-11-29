@@ -343,3 +343,23 @@ func TestMachineProxyTrust(t *testing.T) {
 		assert.Equal(t, agentGet(t, via, m.bundlePath, "https://example.com/x/mitm"), "origin:/x/mitm")
 	})
 }
+
+// a pair's own CA and the cache's both land in the sandbox's bundle and the
+// proxy's: neither takes the other's place.
+func TestPairAndCacheCAsBothTrusted(t *testing.T) {
+	cacheCA, _, err := GenCAFor("pats cache CA", time.Hour)
+	require.NoError(t, err)
+	svc := &CacheService{Host: "10.0.0.9:8081", CA: string(cacheCA)}
+	mp, err := svc.Upstream("u", "p", nil)
+	require.NoError(t, err)
+	p := testProcess(t)
+	eg := Egress{Set: true, Policy: proxy.Policy{Deny: proxy.Lines("a.test/x*")}}
+	m, err := p.prepare(eg, mp.trust(), func() ([]byte, error) { return []byte("system roots\n"), nil })
+	require.NoError(t, err)
+	defer m.cleanup()
+	b, err := os.ReadFile(m.bundlePath)
+	require.NoError(t, err)
+	assert.That(t, strings.Contains(string(b), m.caCert), "pair CA missing")
+	assert.That(t, strings.Contains(string(b), string(cacheCA)), "cache CA missing")
+	assert.That(t, strings.HasPrefix(string(b), "system roots"), "system roots missing")
+}
