@@ -377,3 +377,36 @@ func TestLogRedactsAPassword(t *testing.T) {
 	require.Equal(t, len(ls), 1)
 	assert.That(t, !strings.Contains(ls[0].URL, "hunter2"), "%s", ls[0].URL)
 }
+
+// a body its origin cuts short reaches the client as an error, not as a
+// shorter whole: passed through, and fetched to be stored.
+func TestCutBodyIsAnError(t *testing.T) {
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Set-Cookie", "a=b") // not storable on /pass
+		if r.URL.Path == "/store" {
+			w.Header().Del("Set-Cookie")
+		}
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		io.WriteString(w, "part")
+		w.(http.Flusher).Flush()
+		conn, _, _ := w.(http.Hijacker).Hijack()
+		conn.Close()
+	}))
+	defer cut.Close()
+	host := strings.TrimPrefix(cut.URL, "http://")
+	cfg := Config{Policies: map[string]Policy{"p": {Entries: []RawEntry{{Match: host}}, AllowPrivate: true}}}
+	_, lb, purl := newCache(t, cfg)
+	c := client(purl, "", "")
+	for _, p := range []string{"/pass", "/store"} {
+		resp, err := c.Get(cut.URL + p)
+		if err == nil {
+			_, err = io.ReadAll(resp.Body)
+			resp.Body.Close()
+		}
+		assert.That(t, err != nil, "%s: a cut body read as whole", p)
+	}
+	for _, l := range lb.lines(t) {
+		assert.Equal(t, l.Result, "bypass", l.URL)
+	}
+}

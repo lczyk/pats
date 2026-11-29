@@ -28,7 +28,7 @@ type CacheCommand struct {
 type CacheRunCommand struct {
 	Policy       string `long:"policy" description:"a cache: list, verbatim: one scope, no token asked for"`
 	Dir          string `long:"dir" description:"the store (env PATS_CACHE_STORE; default a temp dir removed when the cache stops)"`
-	Listen       string `long:"listen" description:"listen address (env PATS_CACHE_LISTEN; default :8081)"`
+	Listen       string `long:"listen" description:"listen address (env PATS_CACHE_LISTEN; default 127.0.0.1:8081 with --policy, else :8081)"`
 	Log          string `long:"log" description:"log path, one json line per request an entry covered (default stdout)"`
 	AllowPrivate bool   `long:"allow-private" description:"with --policy: dial private, loopback and link-local targets"`
 }
@@ -69,6 +69,11 @@ func (c *CacheRunCommand) Execute(args []string) error {
 		o.Config.Refuse = append(o.Config.Refuse, pfx)
 	}
 	o.Listen = firstOf(c.Listen, os.Getenv("PATS_CACHE_LISTEN"))
+	if o.Listen == "" && c.Policy != "" {
+		// standalone, no token is asked for: this machine's alone unless
+		// --listen says otherwise.
+		o.Listen = "127.0.0.1:8081"
+	}
 	o.Dir = firstOf(c.Dir, os.Getenv("PATS_CACHE_STORE"))
 	if o.Dir == "" {
 		d, err := os.MkdirTemp("", "pats-cache-")

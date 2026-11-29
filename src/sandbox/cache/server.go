@@ -504,8 +504,24 @@ func (s *Server) pass(w http.ResponseWriter, req *http.Request, sc *scope, line 
 		w.Header()[k] = v
 	}
 	w.WriteHeader(resp.StatusCode)
-	n, _ := io.Copy(w, resp.Body)
+	n, err := io.Copy(w, resp.Body)
 	line.Status, line.Bytes = resp.StatusCode, n
+	abortOn(err, line)
+}
+
+// abortOn ends a response cut short by its origin so that its client sees
+// it fail: net/http would otherwise end it as if it were whole.
+func abortOn(err error, line *Line) {
+	if err == nil {
+		return
+	}
+	if line.Result == "" || line.Result == "miss" {
+		line.Result = "bypass"
+	}
+	if line.Reason == "" {
+		line.Reason = "incomplete"
+	}
+	panic(http.ErrAbortHandler)
 }
 
 func failReason(err error, had string) string {
@@ -565,8 +581,9 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 			w.Header()[k] = v
 		}
 		w.WriteHeader(resp.StatusCode)
-		n, _ := io.Copy(w, resp.Body)
+		n, err := io.Copy(w, resp.Body)
 		line.Status, line.Bytes = resp.StatusCode, n
+		abortOn(err, line)
 		return
 	}
 	ow, err := s.store.Create(key)
@@ -648,9 +665,13 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		}
 	}
 	if held != nil && !clientGone {
+		// a deadline of its own: an earlier write's ran out while the rest
+		// came in and the object went into place.
+		_ = rc.SetWriteDeadline(time.Now().Add(clientStall))
 		w.Write(held)
 		sent += int64(len(held))
 	}
+	_ = rc.SetWriteDeadline(time.Time{})
 	line.Result, line.FetchMS, line.Bytes = "miss", fetchMS, sent
 }
 
@@ -659,8 +680,9 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, header http.H
 		w.Header()[k] = v
 	}
 	w.WriteHeader(resp.StatusCode)
-	n, _ := io.Copy(w, resp.Body)
+	n, err := io.Copy(w, resp.Body)
 	line.Status, line.Bytes = resp.StatusCode, n
+	abortOn(err, line)
 }
 
 func (s *Server) diskFull() {
