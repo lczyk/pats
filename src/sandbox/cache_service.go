@@ -1,11 +1,13 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -107,10 +109,17 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 	for _, k := range proxyVars {
 		args = append(args, "-e", k+"=")
 	}
+	pool, err := parsePool(c.egressPool)
+	if err != nil {
+		stop()
+		return nil, err
+	}
 	env := mergeEnv(c.o.Machine.chain().Env(), map[string]string{
 		"PATS_CACHE_CONFIG": cs.Config,
 		"PATS_CACHE_LISTEN": ":" + cachePort,
 		"PATS_CACHE_STORE":  "/store",
+		// never another pair's sidecar or agent, whatever a scope reaches.
+		"PATS_CACHE_REFUSE": pool.String(),
 	})
 	flags, r := envFlags(c.r, "-e", env)
 	args = append(args, flags...)
@@ -138,4 +147,123 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 		return nil, errors.Join(fmt.Errorf("cache: %s has no address on %s", name, c.defaultNetwork()), err)
 	}
 	return &CacheService{Host: net.JoinHostPort(ip, cachePort), stop: stop}, nil
+}
+
+// lxdCacheStore is the cache's store in its instance: the run's own, gone
+// with the instance.
+const lxdCacheStore = "/var/lib/pats-cache"
+
+// StartCache runs the place's cache in an instance of the proxy image on the
+// shared uplink, where each pair's proxy has its second nic, as the proxy
+// image's unprivileged user. an open sandbox's bridge acl cuts its address
+// out of what it rejects, as it does a machine upstream's.
+func (l *lxd) StartCache(ctx context.Context, cs CacheStart) (*CacheService, error) {
+	if err := l.prepareServer(ctx); err != nil {
+		return nil, err
+	}
+	if err := l.o.machineCheck("lxd"); err != nil {
+		return nil, err
+	}
+	img, _, err := l.proxyImage(ctx, false, nil)
+	if err != nil {
+		return nil, fmt.Errorf("cache: proxy image: %w", final(err))
+	}
+	uplink, err := l.uplink(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p := &lxdSession{l: l, name: "pats-cache-" + cs.ID}
+	var run *follower
+	stop := func() {
+		if run != nil {
+			run.stop(l.p.clock, l.p.t.followerGrace)
+		}
+		p.Close()
+	}
+	args := append([]string{"init", l.ref(img), p.inst(), "--project", lxdProject, "--storage", l.pool}, l.metaFlags()...)
+	p.created = true
+	if _, err := l.lxc(ctx, args...); err != nil {
+		stop()
+		return nil, fmt.Errorf("cache: %w", err)
+	}
+	if _, err := l.lxc(ctx, "config", "device", "add", p.inst(), "uplink0", "nic", "--project", lxdProject,
+		"network="+uplink, "name=uplink0"); err != nil {
+		stop()
+		return nil, fmt.Errorf("cache: %w", err)
+	}
+	if _, err := l.lxc(ctx, "start", p.inst(), "--project", lxdProject); err != nil {
+		stop()
+		return nil, fmt.Errorf("cache: %w", err)
+	}
+	if err := p.waitReady(ctx, true); err != nil {
+		stop()
+		return nil, fmt.Errorf("cache: %w", noRouteHint(err, uplink))
+	}
+	var out bytes.Buffer
+	script := "install -d -m 0700 -o " + lxdProxyUser + " " + lxdCacheStore + " && ip -4 -o addr show dev uplink0"
+	if code, err := p.exec(ctx, Cmd{Argv: []string{"sh", "-c", script}, Root: true, Dir: "/"}, &out, &out); err != nil || code != 0 {
+		stop()
+		return nil, fmt.Errorf("cache: set up its instance: %v %s", err, strings.TrimSpace(out.String()))
+	}
+	ip := uplinkAddr(out.String())
+	if !ip.IsValid() {
+		stop()
+		return nil, fmt.Errorf("cache: %s has no address on %s: %s", p.name, uplink, strings.TrimSpace(out.String()))
+	}
+	var uid bytes.Buffer
+	if code, err := p.exec(ctx, Cmd{Argv: probeProxyUser.argv(), Root: true, Dir: "/"}, &uid, io.Discard); err != nil || code != 0 {
+		stop()
+		return nil, fmt.Errorf("cache: proxy user: %v", err)
+	}
+	if p.uid, err = uidVerdict(uid.String()); err != nil {
+		stop()
+		return nil, fmt.Errorf("cache: proxy user: %w", err)
+	}
+	pool, err := parsePool(l.o.EgressPool)
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	env := mergeEnv(l.o.Machine.chain().Env(), map[string]string{
+		"PATS_CACHE_CONFIG": cs.Config,
+		"PATS_CACHE_LISTEN": net.JoinHostPort(ip.String(), cachePort),
+		"PATS_CACHE_STORE":  lxdCacheStore,
+		"PATS_CACHE_REFUSE": pool.String(),
+	})
+	log := cs.Log
+	if log == nil {
+		log = io.Discard
+	}
+	for i := 1; ; i++ {
+		tag := newEnvTag()
+		args, in := p.execArgs(Cmd{Argv: []string{"/usr/local/bin/pats", "cache", "run"}, Env: env, Dir: "/"}, nil, tag)
+		if run, err = follow(l.r, in, log, args...); err != nil {
+			stop()
+			return nil, fmt.Errorf("cache: start: %w", err)
+		}
+		err = run.ready(l.p.clock, l.p.t.proxyReady)
+		if err == nil {
+			break
+		}
+		if i < envTries && strings.Contains(err.Error(), envLostMsg(tag)) {
+			run.stop(l.p.clock, 0)
+			continue
+		}
+		stop()
+		return nil, fmt.Errorf("cache: %s: %w", p.name, err)
+	}
+	return &CacheService{Host: net.JoinHostPort(ip.String(), cachePort), stop: stop}, nil
+}
+
+// uplinkAddr reads the address out of `ip -4 -o addr show` output.
+func uplinkAddr(out string) netip.Addr {
+	f := strings.Fields(out)
+	for i, w := range f {
+		if w == "inet" && i+1 < len(f) {
+			if p, err := netip.ParsePrefix(f[i+1]); err == nil {
+				return p.Addr()
+			}
+		}
+	}
+	return netip.Addr{}
 }

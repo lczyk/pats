@@ -558,7 +558,7 @@ func initLXD(ctx context.Context, sb config.Sandbox, clis []string, pins map[str
 		e.Image = pinImage{ID: img.ID, Name: img.Name, Built: true}
 		e.Layers = layers
 	}
-	if sb.Egress.Set {
+	if sb.Egress.Set || len(sb.Cache) > 0 {
 		log := &stepLog{w: ro.buildLog(io.Discard),
 			step: func(msg string) { lg.detail("sandbox %q: egress proxy: %s", sb.Name, msg) },
 			warn: func(msg string) { lg.warn("sandbox %q: egress proxy: %s", sb.Name, msg) }}
