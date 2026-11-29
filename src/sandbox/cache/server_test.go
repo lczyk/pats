@@ -294,3 +294,52 @@ func TestKeyErrors(t *testing.T) {
 		assert.EqualArrays(t, results(lb.lines(t)), []string{"bypass/key-error"}, key)
 	}
 }
+
+// a credential is any field of its name, an empty first one included.
+func TestCredentialsAnyField(t *testing.T) {
+	o := newOrigin(t)
+	_, lb, purl := newCache(t, onePolicy(o))
+	c := client(purl, "", "")
+	req, _ := http.NewRequest("GET", o.URL+"/x", nil)
+	req.Header["Cookie"] = []string{"", "session=1"}
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.EqualArrays(t, results(lb.lines(t)), []string{"bypass/credentials"})
+}
+
+// every Accept-Encoding field names the variant, and escapes in a path stay.
+func TestKeyVariants(t *testing.T) {
+	o := newOrigin(t)
+	_, lb, purl := newCache(t, onePolicy(o))
+	c := client(purl, "", "")
+	req, _ := http.NewRequest("GET", o.URL+"/v", nil)
+	req.Header["Accept-Encoding"] = []string{"gzip"}
+	resp, _ := c.Do(req)
+	resp.Body.Close()
+	req, _ = http.NewRequest("GET", o.URL+"/v", nil)
+	req.Header["Accept-Encoding"] = []string{"gzip", "br"}
+	resp, _ = c.Do(req)
+	resp.Body.Close()
+	get(t, c, o.URL+"/a/b", nil)
+	get(t, c, o.URL+"/a%2Fb", nil)
+	assert.Equal(t, o.hits.Load(), int32(4))
+	assert.EqualArrays(t, results(lb.lines(t)), []string{"miss", "miss", "miss", "miss"})
+}
+
+// a scope that may not reach private targets is never served what one that
+// may fetched: a hit dials nothing for its guard to refuse.
+func TestReachPartitionsTheStore(t *testing.T) {
+	o := newOrigin(t)
+	cfg := Config{Secret: "s", Policies: map[string]Policy{
+		"open":   {Entries: []RawEntry{{Match: o.host()}}, AllowPrivate: true},
+		"closed": {Entries: []RawEntry{{Match: o.host()}}},
+	}}
+	_, lb, purl := newCache(t, cfg)
+	u, p := Token("s", "open", "a")
+	get(t, client(purl, u, p), o.URL+"/x", nil)
+	u, p = Token("s", "closed", "b")
+	code, _ := get(t, client(purl, u, p), o.URL+"/x", nil)
+	assert.Equal(t, code, http.StatusBadGateway)
+	assert.EqualArrays(t, results(lb.lines(t)), []string{"miss", "failed/refused"})
+}

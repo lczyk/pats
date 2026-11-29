@@ -32,9 +32,18 @@ func Serve(ctx context.Context, o Options) error {
 	if addr == "" {
 		addr = ":8081"
 	}
-	// the cache never dials itself.
+	// the cache never dials itself: the address it listens on, or with a
+	// wildcard every address of its own.
 	if ap, err := netip.ParseAddrPort(addr); err == nil && !ap.Addr().IsUnspecified() {
 		o.Config.Refuse = append(o.Config.Refuse, netip.PrefixFrom(ap.Addr(), ap.Addr().BitLen()))
+	} else if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if ipn, ok := a.(*net.IPNet); ok {
+				if ip, ok := netip.AddrFromSlice(ipn.IP); ok && !ip.Unmap().IsLoopback() {
+					o.Config.Refuse = append(o.Config.Refuse, netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen()))
+				}
+			}
+		}
 	}
 	s, err := New(o.Config, o.Dir, o.Chain, o.Log)
 	if err != nil {
