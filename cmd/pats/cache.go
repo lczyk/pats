@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"gopkg.in/yaml.v3"
@@ -55,6 +57,16 @@ func (c *CacheRunCommand) Execute(args []string) error {
 		if o.Config.Secret == "" {
 			return errors.New("PATS_CACHE_CONFIG has no secret")
 		}
+	}
+	for _, r := range strings.Split(os.Getenv("PATS_CACHE_REFUSE"), ",") {
+		if r = strings.TrimSpace(r); r == "" {
+			continue
+		}
+		pfx, err := netip.ParsePrefix(r)
+		if err != nil {
+			return fmt.Errorf("PATS_CACHE_REFUSE %q: %w", r, err)
+		}
+		o.Config.Refuse = append(o.Config.Refuse, pfx)
 	}
 	o.Listen = firstOf(c.Listen, os.Getenv("PATS_CACHE_LISTEN"))
 	o.Dir = firstOf(c.Dir, os.Getenv("PATS_CACHE_STORE"))
