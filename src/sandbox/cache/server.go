@@ -227,9 +227,19 @@ func (s *Server) tunnel(w http.ResponseWriter, req *http.Request, sc *scope) {
 	up.Close()
 }
 
+// closeWrite passes an end of input on, through any wrapper that hides it:
+// a connection the chain hands back with bytes it had read already.
 func closeWrite(c net.Conn) {
-	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		cw.CloseWrite()
+	for {
+		if cw, ok := c.(interface{ CloseWrite() error }); ok {
+			cw.CloseWrite()
+			return
+		}
+		u, ok := c.(interface{ NetConn() net.Conn })
+		if !ok {
+			return
+		}
+		c = u.NetConn()
 	}
 }
 
@@ -333,12 +343,18 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 		full := s.full
 		s.mu.Unlock()
 		if lead {
-			defer func() {
+			// the waiters are let go once: when the fetch ends, or sooner
+			// when its answer turns out to be one they must ask for
+			// themselves. a newer fetch of the key is never removed.
+			release := sync.OnceFunc(func() {
 				s.mu.Lock()
-				delete(s.inflight, key)
+				if s.inflight[key] == f {
+					delete(s.inflight, key)
+				}
 				s.mu.Unlock()
 				close(f.done)
-			}()
+			})
+			defer release()
 			// another fetch may have put it in place between the miss and
 			// this one leading.
 			if obj, err := s.store.Get(key); err == nil {
@@ -350,7 +366,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 				s.pass(w, req, sc, &line)
 				return
 			}
-			s.fetchAndStore(w, req, sc, key, &line)
+			s.fetchAndStore(w, req, sc, key, &line, release)
 			return
 		}
 		select {
@@ -500,13 +516,7 @@ func (s *Server) pass(w http.ResponseWriter, req *http.Request, sc *scope, line 
 		return
 	}
 	defer resp.Body.Close()
-	for k, v := range endToEnd(resp.Header) {
-		w.Header()[k] = v
-	}
-	w.WriteHeader(resp.StatusCode)
-	n, err := io.Copy(w, resp.Body)
-	line.Status, line.Bytes = resp.StatusCode, n
-	abortOn(err, line)
+	s.relay(w, resp, endToEnd(resp.Header), line)
 }
 
 // abortOn ends a response cut short by its origin so that its client sees
@@ -540,6 +550,8 @@ func storable(resp *http.Response) string {
 	switch {
 	case resp.StatusCode != http.StatusOK:
 		return "status"
+	case len(resp.Trailer) > 0:
+		return "trailer" // an object is kept and replayed without them
 	case len(resp.Header.Values("Set-Cookie")) > 0:
 		return "set-cookie"
 	case strings.Contains(strings.ToLower(strings.Join(resp.Header.Values("Cache-Control"), ",")), "no-store"):
@@ -555,6 +567,9 @@ func storable(resp *http.Response) string {
 	return ""
 }
 
+// fetchIdle is how long a shared fetch's origin may be silent.
+var fetchIdle = time.Minute
+
 // clientStall is how long a write to the first asker may block before the
 // cache stops writing to it and goes on with the fetch for the others.
 var clientStall = 30 * time.Second
@@ -563,11 +578,16 @@ var clientStall = 30 * time.Second
 // they arrive and puts the object in place before it sends the last of them:
 // a request never has the whole object while the directory has not
 // (docs/spec/fizz/cache_hold.fizz).
-func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line) {
+func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func()) {
 	start := time.Now()
 	// the fetch is the waiting requests' too: its first asker going away
-	// does not end it.
-	resp, err := s.origin(context.WithoutCancel(req.Context()), req, sc)
+	// does not end it. an origin silent for fetchIdle, for its head or
+	// between two reads of its body, does: the key is not held forever.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(req.Context()))
+	defer cancel()
+	idle := time.AfterFunc(fetchIdle, cancel)
+	defer idle.Stop()
+	resp, err := s.origin(ctx, req, sc)
 	if err != nil {
 		line.Result, line.Reason = "failed", failReason(err, "")
 		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
@@ -577,13 +597,9 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 	header := endToEnd(resp.Header)
 	if why := storable(resp); why != "" {
 		line.Result, line.Reason = "bypass", why
-		for k, v := range header {
-			w.Header()[k] = v
-		}
-		w.WriteHeader(resp.StatusCode)
-		n, err := io.Copy(w, resp.Body)
-		line.Status, line.Bytes = resp.StatusCode, n
-		abortOn(err, line)
+		release() // the waiters ask for themselves: no need to wait on this body
+		idle.Stop()
+		s.relay(w, resp, header, line)
 		return
 	}
 	ow, err := s.store.Create(key)
@@ -606,6 +622,7 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 	var sent int64
 	clientGone := false
 	for {
+		idle.Reset(fetchIdle)
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, werr := ow.Write(buf[:n]); werr != nil {
@@ -679,9 +696,16 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, header http.H
 	for k, v := range header {
 		w.Header()[k] = v
 	}
+	// the trailers the origin declared, their values once the body is read.
+	for k := range resp.Trailer {
+		w.Header().Add("Trailer", k)
+	}
 	w.WriteHeader(resp.StatusCode)
 	n, err := io.Copy(w, resp.Body)
 	line.Status, line.Bytes = resp.StatusCode, n
+	for k, v := range resp.Trailer {
+		w.Header()[k] = v
+	}
 	abortOn(err, line)
 }
 
