@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 
 	"github.com/lczyk/pats/src/starlib"
 )
@@ -33,22 +35,21 @@ const (
 	whenErrMax       = 200
 )
 
-var whenHanded = starlark.StringDict{"re": starlib.Re}
-
-// compileWhen compiles an entry's when. it sees req and re.
-func compileWhen(src string) (*starlib.Expr, error) {
-	e, err := starlib.CompileExpr("when", "req", src, whenHanded)
+// compileWhen compiles an entry's when: a script handed req, re and out,
+// which says its answer by calling out.match once.
+func compileWhen(src string) (*starlib.Script, error) {
+	sc, err := starlib.CompileScript("when", src, "req", "re", "out")
 	if err != nil {
 		return nil, fmt.Errorf("when: %w", err)
 	}
-	return e, nil
+	return sc, nil
 }
 
 // asked is one request's run of whens: the budget they share, the request's
 // decoded parts, and the first failure.
 type asked struct {
 	budget starlib.Budget
-	err    string // "<entry>: <message>", the first that failed
+	err    string // "<entry>: <message>", the first that failed, whole: cut once keys are masked
 	parts  *reqParts
 }
 
@@ -57,28 +58,40 @@ func newAsked() *asked {
 }
 
 // when asks the entry's when about one reading of the request's path. failed
-// says the answer is no answer: an error, a result that is no bool, a budget
-// spent. the caller counts it the closed way for where the entry sits.
+// says the answer is no answer: an error, out.match not called or called
+// with no bool, a budget spent. the caller counts it the closed way for where
+// the entry sits.
 func (a *asked) when(e Entry, r Req, path string) (yes, failed bool) {
 	if a.parts == nil {
 		a.parts = &reqParts{r: r}
 	}
-	v, err := e.when.Call(&reqValue{p: a.parts, path: path}, &a.budget)
+	m := &starlib.Once{Name: "out.match"}
+	out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"match": m.Builtin()})
+	err := e.when.Run(starlark.StringDict{"req": &reqValue{p: a.parts, path: path}, "re": starlib.Re, "out": out}, &a.budget)
 	if err == nil {
-		b, ok := v.(starlark.Bool)
-		if ok {
+		b, ok := m.Value.(starlark.Bool)
+		switch {
+		case !m.Called:
+			err = errors.New("when did not call out.match")
+		case !ok:
+			err = fmt.Errorf("out.match got %s, want True or False", m.Value.Type())
+		default:
 			return bool(b), false
 		}
-		err = fmt.Errorf("when gave %s, want True or False", v.Type())
 	}
 	if a.err == "" {
-		msg := err.Error()
-		if len(msg) > whenErrMax {
-			msg = msg[:whenErrMax]
-		}
-		a.err = e.Raw + ": " + msg
+		a.err = e.Raw + ": " + err.Error()
 	}
 	return false, true
+}
+
+// CutWhenError is a when failure as the audit carries it, cut to 200 bytes.
+// the caller masks held keys first: a cut placeholder is not recognised.
+func CutWhenError(msg string) string {
+	if len(msg) > whenErrMax {
+		msg = msg[:whenErrMax]
+	}
+	return msg
 }
 
 // reqParts is what every reading of one request shares. params and headers

@@ -45,7 +45,7 @@ type Entry struct {
 	except []Entry
 	// when narrows the entry by what else the request holds (when.go). nil:
 	// the url part decides alone.
-	when *starlib.Expr
+	when *starlib.Script
 }
 
 // URL reports whether the entry filters on the path (and so mitm's its host).
@@ -720,6 +720,7 @@ func (r Rule) decide(q Req, left *[]Left) Verdict {
 	// an allow entry that names the request's method overrides the posture,
 	// wherever it sits in the list; any other match is subject to it.
 	var restricted, matched *Entry
+	restrictedFailed := false
 	for i, e := range r.Allow {
 		if !e.matchesHost(host, port) {
 			continue
@@ -730,7 +731,10 @@ func (r Rule) decide(q Req, left *[]Left) Verdict {
 			}
 			continue
 		}
-		admits := e.matchesMethod(method) && !odd && e.admitsURL(urlPath, rawQuery) && e.admitsWhen(q, ask)
+		admits, failed := false, false
+		if e.matchesMethod(method) && !odd {
+			admits, failed = e.admitsWhen(q, ask)
+		}
 		if admits {
 			if x := e.withheld(method, urlPath, rawQuery); x != nil {
 				note(Left{Entry: e.Raw, Item: x.Raw})
@@ -745,14 +749,18 @@ func (r Rule) decide(q Req, left *[]Left) Verdict {
 				matched = &r.Allow[i]
 			}
 		case restricted == nil:
-			restricted = &r.Allow[i]
+			restricted, restrictedFailed = &r.Allow[i], failed
 		}
 	}
 	if matched != nil {
 		return done(r.posture(method, Verdict{Allowed: true, Rule: matched.Raw}))
 	}
 	if restricted != nil {
-		return done(Verdict{Rule: restricted.Raw, Reason: "url-not-allowed"})
+		reason := "url-not-allowed"
+		if restrictedFailed {
+			reason = "when-error"
+		}
+		return done(Verdict{Rule: restricted.Raw, Reason: reason})
 	}
 	v := r.defaultVerdict()
 	if v.Allowed {
@@ -784,19 +792,30 @@ func (e Entry) takesWhen(q Req, ask *asked) (takes, failed bool) {
 	return false, false
 }
 
-// admitsWhen is an allow's when: it must hold of every reading of the path,
-// with no waiver. a when that fails counts as false, the closed way for an
-// allow.
-func (e Entry) admitsWhen(q Req, ask *asked) bool {
-	if e.when == nil {
-		return true
-	}
+// admitsWhen is an allow's question of every reading of the path, in
+// order: its url part must match the reading, or be waived for it as
+// admitsURL waives, and then its when must hold of it, with no waiver. the
+// first reading that fails ends it. a when that fails counts as false, the
+// closed way for an allow, and failed says so.
+func (e Entry) admitsWhen(q Req, ask *asked) (admits, failed bool) {
 	for _, r := range readings(q.Path) {
-		if yes, _ := ask.when(e, q, r.path); !yes {
-			return false
+		if !e.admitsPath(r.path, q.RawQuery) {
+			if r.rewrote == nil || r.dots || slices.ContainsFunc(r.rewrote, func(rw rewrite) bool { return !rw.spelt(e) }) {
+				return false, false
+			}
+		}
+		if e.when == nil {
+			continue
+		}
+		yes, bad := ask.when(e, q, r.path)
+		if bad {
+			return false, true
+		}
+		if !yes {
+			return false, false
 		}
 	}
-	return true
+	return true, false
 }
 
 // posture applies the methods posture to an allow verdict: a method it does

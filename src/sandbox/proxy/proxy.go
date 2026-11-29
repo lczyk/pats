@@ -339,7 +339,7 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	v := p.Rule.DecideReq(Req{Host: host, Port: port, Method: req.Method, Scheme: "http",
 		Path: req.URL.Path, RawQuery: req.URL.RawQuery, Header: req.Header})
-	ev.Rule, ev.Reason, ev.WhenError = v.Rule, v.Reason, p.maskKeys(v.WhenError)
+	ev.Rule, ev.Reason, ev.WhenError = v.Rule, v.Reason, CutWhenError(p.maskKeys(v.WhenError))
 	// decided as plain http to that host and path: another scheme would be
 	// dialled on its own port, and an opaque target has no path to decide on.
 	if v.Allowed && (req.URL.Scheme != "http" || req.URL.Opaque != "") {

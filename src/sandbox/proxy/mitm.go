@@ -165,7 +165,7 @@ func (p *Proxy) handleMitm(w http.ResponseWriter, req *http.Request, host string
 		}
 		v := p.Rule.DecideReq(Req{Host: host, Port: port, Method: inner.Method, Scheme: "https",
 			Path: inner.URL.Path, RawQuery: inner.URL.RawQuery, Header: inner.Header})
-		ev.Rule, ev.Reason, ev.WhenError = v.Rule, v.Reason, p.maskKeys(v.WhenError)
+		ev.Rule, ev.Reason, ev.WhenError = v.Rule, v.Reason, CutWhenError(p.maskKeys(v.WhenError))
 		if v.Allowed && inner.URL.Opaque != "" {
 			// "http:secret/x" has no path to decide on, and goes on as one.
 			v.Allowed, ev.Rule, ev.Reason = false, "url", "bad-url"

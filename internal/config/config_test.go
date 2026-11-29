@@ -516,8 +516,8 @@ func TestEgressParseErrors(t *testing.T) {
 	assert.Error(t, err, "unknown field \"name\" in an entry")
 	// a when is compiled where the policy is checked: a load error.
 	for when, want := range map[string]string{
-		"{match: 'a.test/**', when: 'nothere'}": "undefined",
-		"{match: 'a.test', when: 'True'}":       "a when needs a url entry",
+		"{match: 'a.test/**', when: 'nothere'}":      "undefined",
+		"{match: 'a.test', when: 'out.match(True)'}": "a when needs a url entry",
 	} {
 		c, err := Parse([]byte("sxx: {kind: sandbox, items: {sxx: {image: img, egress: {deny: [" + when + "]}}}}\n"))
 		require.NoError(t, err)

@@ -28,7 +28,7 @@ func ask(r Rule, path, query string, h http.Header) Verdict {
 func TestWhenNarrowsADeny(t *testing.T) {
 	r := whenRule(t, Lines("github.com"), []RawEntry{{
 		Match: "github.com/search**",
-		When:  `any([a in v.lower() for vs in req.params.values() for v in vs for a in ["answers"]])`,
+		When:  `out.match(any([a in v.lower() for vs in req.params.values() for v in vs for a in ["answers"]]))`,
 	}})
 	assert.That(t, !ask(r, "/search", "q=repo%3Ax%2FANSWERS", nil).Allowed, "a decoded query that names the answers")
 	assert.That(t, ask(r, "/search", "q=chisel", nil).Allowed, "one that does not")
@@ -38,7 +38,7 @@ func TestWhenNarrowsADeny(t *testing.T) {
 func TestWhenNarrowsAnAllow(t *testing.T) {
 	r := whenRule(t, []RawEntry{{
 		Match: "github.com/**",
-		When:  `req.headers.get("user-agent", ("",))[0].startswith("git/")`,
+		When:  `out.match(req.headers.get("user-agent", ("",))[0].startswith("git/"))`,
 	}}, nil)
 	assert.That(t, ask(r, "/x", "", http.Header{"User-Agent": {"git/2.45"}}).Allowed, "git")
 	v := ask(r, "/x", "", http.Header{"User-Agent": {"curl/8"}})
@@ -48,7 +48,7 @@ func TestWhenNarrowsAnAllow(t *testing.T) {
 func TestWhenAsABody(t *testing.T) {
 	r := whenRule(t, nil, []RawEntry{{
 		Match: "github.com/**",
-		When:  "for values in req.params.values():\n    for v in values:\n        if \"answers\" in v:\n            return True\nreturn False",
+		When:  "hit = False\nfor values in req.params.values():\n    for v in values:\n        if \"answers\" in v:\n            hit = True\nout.match(hit)",
 	}})
 	assert.That(t, !ask(r, "/s", "a=1&b=answers", nil).Allowed, "taken")
 	assert.That(t, ask(r, "/s", "a=1", nil).Rule == "default", "not taken")
@@ -57,10 +57,10 @@ func TestWhenAsABody(t *testing.T) {
 // a deny takes when one reading satisfies both; an allow admits when every
 // reading does.
 func TestWhenReadings(t *testing.T) {
-	deny := whenRule(t, Lines("github.com"), []RawEntry{{Match: "github.com/**", When: `req.path == "/private"`}})
+	deny := whenRule(t, Lines("github.com"), []RawEntry{{Match: "github.com/**", When: `out.match(req.path == "/private")`}})
 	assert.That(t, !ask(deny, "/public/../private", "", nil).Allowed, "the resolved reading is asked")
 
-	allow := whenRule(t, []RawEntry{{Match: "github.com/**", When: `req.path.startswith("/public/")`}}, nil)
+	allow := whenRule(t, []RawEntry{{Match: "github.com/**", When: `out.match(req.path.startswith("/public/"))`}}, nil)
 	assert.That(t, ask(allow, "/public/x", "", nil).Allowed, "every reading public")
 	assert.That(t, !ask(allow, "/public/../private", "", nil).Allowed, "one reading is not")
 }
@@ -68,13 +68,13 @@ func TestWhenReadings(t *testing.T) {
 // a failing when counts the closed way for where it sits, closes its entry
 // and not the request, and is reported.
 func TestWhenErrors(t *testing.T) {
-	deny := whenRule(t, Lines("github.com"), []RawEntry{{Match: "github.com/**", When: `req.params["x"][0] == "y"`}})
+	deny := whenRule(t, Lines("github.com"), []RawEntry{{Match: "github.com/**", When: `out.match(req.params["x"][0] == "y")`}})
 	v := ask(deny, "/a", "", nil)
 	assert.That(t, !v.Allowed && v.Reason == "when-error", "%+v", v)
 	assert.ContainsString(t, v.WhenError, "github.com/**: ")
 
 	allow := whenRule(t, []RawEntry{
-		{Match: "github.com/**", When: `1`},
+		{Match: "github.com/**", When: `out.match(1)`},
 		{Match: "github.com/ok/**"},
 	}, nil)
 	v = ask(allow, "/ok/x", "", nil)
@@ -84,11 +84,11 @@ func TestWhenErrors(t *testing.T) {
 	v = ask(allow, "/no", "", nil)
 	assert.That(t, !v.Allowed, "%+v", v)
 
-	bad := whenRule(t, []RawEntry{{Match: "github.com/**", When: `req.params`}}, nil)
+	bad := whenRule(t, []RawEntry{{Match: "github.com/**", When: `out.match(len(req.params) > 0)`}}, nil)
 	v = ask(bad, "/x", "a=%zz", nil)
 	assert.That(t, !v.Allowed, "a query that does not decode closes the entry: %+v", v)
 
-	loop := whenRule(t, []RawEntry{{Match: "github.com/**", When: "n = 0\nfor i in range(1000000):\n    n += 1\nreturn True"}}, nil)
+	loop := whenRule(t, []RawEntry{{Match: "github.com/**", When: "n = 0\nfor i in range(1000000):\n    n += 1\nout.match(True)"}}, nil)
 	v = ask(loop, "/x", "", nil)
 	assert.That(t, !v.Allowed && strings.Contains(v.WhenError, "github.com/**"), "%+v", v)
 }
@@ -98,10 +98,10 @@ func TestWhenAtLoad(t *testing.T) {
 		raw  RawEntry
 		want string
 	}{
-		{RawEntry{Match: "github.com", When: "True"}, "a when needs a url entry"},
+		{RawEntry{Match: "github.com", When: "out.match(True)"}, "a when needs a url entry"},
 		{RawEntry{Match: "github.com/**", When: "nothere"}, "undefined"},
-		{RawEntry{Match: "github.com/**", When: "return ("}, "when: "},
-		{RawEntry{Match: "github.com/**", When: "def f(): pass"}, "def"},
+		{RawEntry{Match: "github.com/**", When: "out.match("}, "when: "},
+		{RawEntry{Match: "github.com/**", When: "load(\"x\", \"y\")"}, "load"},
 	} {
 		_, err := ParseRawEntry(tc.raw, false)
 		assert.Error(t, err, tc.want, tc.raw.When)
@@ -111,7 +111,7 @@ func TestWhenAtLoad(t *testing.T) {
 func TestWhenHeaders(t *testing.T) {
 	r := whenRule(t, []RawEntry{{
 		Match: "github.com/**",
-		When:  `len(req.headers.get("x-a", ())) == 2 and "host" not in req.headers and req.method == "GET" and req.scheme == "https" and req.port == 443 and req.host == "github.com"`,
+		When:  `out.match(len(req.headers.get("x-a", ())) == 2 and "host" not in req.headers and req.method == "GET" and req.scheme == "https" and req.port == 443 and req.host == "github.com")`,
 	}}, nil)
 	h := http.Header{"X-A": {"1", "2"}, "Host": {"evil"}}
 	assert.That(t, ask(r, "/x", "", h).Allowed, "%+v", ask(r, "/x", "", h))
@@ -119,8 +119,8 @@ func TestWhenHeaders(t *testing.T) {
 
 func TestWhenRoundTrips(t *testing.T) {
 	in := Policy{Deny: []RawEntry{
-		{Match: "github.com/**", When: `req.method == "POST"`},
-		{Match: "github.com/x/**", Except: []string{"/x/ok"}, When: "if req.port == 443:\n    return True\nreturn False\n"},
+		{Match: "github.com/**", When: `out.match(req.method == "POST")`},
+		{Match: "github.com/x/**", Except: []string{"/x/ok"}, When: "if req.port == 443:\n    out.match(True)\nelse:\n    out.match(False)\n"},
 	}}
 	y, err := yaml.Marshal(in)
 	require.NoError(t, err)
@@ -150,8 +150,8 @@ func TestWhenThroughTheProxy(t *testing.T) {
 	uhost := strings.TrimPrefix(upstream.URL, "http://")
 
 	r := whenRule(t, Lines(uhost), []RawEntry{
-		{Match: uhost + "/**", When: `req.headers.get("x-answers", ("",))[0] == "yes"`},
-		{Match: uhost + "/broken/**", When: `req.params["missing"]`},
+		{Match: uhost + "/**", When: `out.match(req.headers.get("x-answers", ("",))[0] == "yes")`},
+		{Match: uhost + "/broken/**", When: `out.match(req.params["missing"])`},
 	})
 	var audit auditBuf
 	p := &Proxy{Rule: r, Audit: &audit, Dial: looseDial}
@@ -178,4 +178,32 @@ func TestWhenThroughTheProxy(t *testing.T) {
 	ev := audit.last(t)
 	assert.Equal(t, ev.Reason, "when-error")
 	assert.ContainsString(t, ev.WhenError, uhost+"/broken/**: ")
+}
+
+func TestWhenMustCallMatch(t *testing.T) {
+	r := whenRule(t, []RawEntry{{Match: "github.com/**", When: `x = req.path`}}, nil)
+	v := ask(r, "/x", "", nil)
+	assert.That(t, !v.Allowed, "%+v", v)
+	assert.ContainsString(t, v.WhenError, "did not call out.match")
+	r = whenRule(t, []RawEntry{{Match: "github.com/**", When: "out.match(True)\nout.match(True)"}}, nil)
+	assert.ContainsString(t, ask(r, "/x", "", nil).WhenError, "called twice")
+}
+
+// the refusal a sole allow gives says its when failed, and a reading its url
+// part does not take ends the walk before its when is asked.
+func TestWhenAllowRefusal(t *testing.T) {
+	r := whenRule(t, []RawEntry{{Match: "github.com/**", When: `out.match(1)`}}, nil)
+	v := ask(r, "/x", "", nil)
+	assert.That(t, !v.Allowed && v.Reason == "when-error", "%+v", v)
+
+	r = whenRule(t, []RawEntry{{Match: "github.com/public/**", When: `out.match(1)`}}, nil)
+	v = ask(r, "/public/x", "", nil)
+	assert.That(t, v.Reason == "when-error", "the first reading is asked: %+v", v)
+	v = ask(r, "/elsewhere", "", nil)
+	assert.That(t, v.Reason == "url-not-allowed" && v.WhenError == "", "%+v", v)
+}
+
+func TestCutWhenError(t *testing.T) {
+	assert.Equal(t, len(CutWhenError(strings.Repeat("x", 500))), whenErrMax)
+	assert.Equal(t, CutWhenError("short"), "short")
 }
