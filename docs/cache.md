@@ -16,14 +16,15 @@ sandbox:
         - archive.ubuntu.com       # a host: its plain http
         - .ubuntu.com              # a suffix
         - match: ports.ubuntu.com
-          key: req.host + req.path # name the object yourself: starlark, one expression or a body
+          key: out.key(req.host + req.path)  # name the object yourself: a starlark script
 ```
 
 - **entries** are hosts, as an egress `allow` writes them: a host, a `.suffix`, an optional port (without one, 80
   and 443). a mapping takes `match` and a `key`. a path (`host/**`), an `except` and a `when` need tls termination,
   which the cache does not do yet, and are load errors.
-- **`key`** names the object a request is: starlark that sees `req` and `re`, as an egress `when` does, and gives a
-  string or `None`, which passes the request on to the next entry. without one the key is the url.
+- **`key`** names the object a request is: a starlark script, one line or many, handed `req`, `re` and `out` as an
+  egress `when` is, that calls `out.key(<name>)`. one that names nothing passes the request on to the next entry.
+  without a `key` the key is the url.
 - **a task** may set `cache:` too: its entries go before its sandbox's, for its pairs. a task with a cache on a
   sandbox with none is a load error.
 - **drivers**: docker, podman and lxd. bwrap and the host driver are load errors for now.
