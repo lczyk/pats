@@ -13,6 +13,8 @@ import (
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 	"go.starlark.net/syntax"
+
+	"github.com/lczyk/pats/src/starlib"
 )
 
 // maxSteps bounds one run of a script, which is one line. it bounds steps,
@@ -124,7 +126,7 @@ func (ps *Pass) Line(line []byte) error {
 		"line": starlark.String(line),
 		"out":  ps.out,
 		"json": starjson.Module,
-		"re":   reModule,
+		"re":   starlib.Re,
 	})
 	if err == nil {
 		return nil
