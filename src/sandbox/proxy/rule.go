@@ -881,7 +881,7 @@ func (e Entry) Admits(q Req) (admits bool, whenErr string) {
 		return true, ""
 	}
 	ask := newAsked()
-	ok := e.admitsURL(q.Path, q.RawQuery) && e.admitsWhen(q, ask)
+	ok, _ := e.admitsWhen(q, ask)
 	if ok && e.withheld(q.Method, q.Path, q.RawQuery) != nil {
 		ok = false
 	}
