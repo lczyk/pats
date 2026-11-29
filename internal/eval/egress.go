@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -98,7 +99,7 @@ func KeyBindings(cfg *config.Config, agentID string) []string {
 //
 // behind the machine's proxy (chain non-nil) the verdict also says whether
 // the url would go through it or direct (NO_PROXY).
-func CheckURL(pol proxy.Policy, target, method string, merged bool, chain *proxy.Chain, out io.Writer) (bool, error) {
+func CheckURL(pol proxy.Policy, target, method string, header http.Header, merged bool, chain *proxy.Chain, out io.Writer) (bool, error) {
 	r, err := pol.Rule()
 	if err != nil {
 		return false, err
@@ -133,16 +134,18 @@ func CheckURL(pol proxy.Policy, target, method string, merged bool, chain *proxy
 
 	var v proxy.Verdict
 	var left []proxy.Left
+	q := proxy.Req{Host: u.Hostname(), Port: port, Method: method, Scheme: u.Scheme, Path: path, RawQuery: u.RawQuery, Header: header}
 	how := "tunnel"
 	switch {
 	case u.Scheme == "http":
 		how = "plain http"
-		v, left = r.DecideTrace(u.Hostname(), port, method, path, u.RawQuery)
+		v, left = r.DecideTrace(q)
 	default:
+		q.Scheme = "https"
 		v = r.DecideHost(u.Hostname(), port)
 		if v.Allowed && r.MitmHost(u.Hostname(), port) {
 			how = "mitm"
-			v, left = r.DecideTrace(u.Hostname(), port, method, path, u.RawQuery)
+			v, left = r.DecideTrace(q)
 		}
 	}
 	// an entry that matched and left the request alone is named before the
@@ -154,6 +157,9 @@ func CheckURL(pol proxy.Policy, target, method string, merged bool, chain *proxy
 			did = "spared"
 		}
 		fmt.Fprintf(out, "%s rule=%s  except=%s\n", did, l.Entry, l.Item)
+	}
+	if v.WhenError != "" {
+		fmt.Fprintf(out, "when failed: %s\n", v.WhenError)
 	}
 	verdict := "deny "
 	if v.Allowed {

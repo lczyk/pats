@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -73,9 +74,10 @@ func (c *EgressForwardCommand) Execute(args []string) error {
 
 // EgressCheckCommand evaluates one url against a sandbox's policy.
 type EgressCheckCommand struct {
-	Task   string `long:"task" short:"t" description:"also apply this task's egress lists"`
-	Agent  string `long:"agent" short:"a" description:"also merge this agent's harness hosts (the policy a real pair runs under)"`
-	Method string `long:"method" default:"GET" description:"request method"`
+	Task   string   `long:"task" short:"t" description:"also apply this task's egress lists"`
+	Agent  string   `long:"agent" short:"a" description:"also merge this agent's harness hosts (the policy a real pair runs under)"`
+	Method string   `long:"method" default:"GET" description:"request method"`
+	Header []string `short:"H" long:"header" description:"a request header, 'name: value', repeatable: a when may read one"`
 	Args   struct {
 		Sandbox string `positional-arg-name:"sandbox"`
 		URL     string `positional-arg-name:"url"`
@@ -99,7 +101,15 @@ func (c *EgressCheckCommand) Execute(args []string) error {
 	if mp != nil {
 		chain = mp.Chain
 	}
-	allowed, err := eval.CheckURL(pol, c.Args.URL, c.Method, c.Agent != "", chain, os.Stdout)
+	header := http.Header{}
+	for _, h := range c.Header {
+		name, value, ok := strings.Cut(h, ":")
+		if !ok || strings.TrimSpace(name) == "" {
+			return fmt.Errorf("-H %q: want 'name: value'", h)
+		}
+		header.Add(strings.TrimSpace(name), strings.TrimSpace(value))
+	}
+	allowed, err := eval.CheckURL(pol, c.Args.URL, c.Method, header, c.Agent != "", chain, os.Stdout)
 	if err != nil {
 		return err
 	}

@@ -75,7 +75,7 @@ func TestEffectivePolicyExcept(t *testing.T) {
 	check := func(url, method string) (bool, string) {
 		t.Helper()
 		var out bytes.Buffer
-		ok, err := CheckURL(pol, url, method, true, nil, &out)
+		ok, err := CheckURL(pol, url, method, nil, true, nil, &out)
 		require.NoError(t, err)
 		return ok, out.String()
 	}
@@ -155,7 +155,7 @@ func TestCheckURL(t *testing.T) {
 	}
 	for _, tc := range cases {
 		var out bytes.Buffer
-		ok, err := CheckURL(pol, tc.url, "GET", true, nil, &out)
+		ok, err := CheckURL(pol, tc.url, "GET", nil, true, nil, &out)
 		require.NoError(t, err)
 		assert.Equal(t, ok, tc.ok, tc.url)
 		assert.ContainsString(t, out.String(), tc.want)
@@ -164,23 +164,23 @@ func TestCheckURL(t *testing.T) {
 
 	pol, _ = EffectivePolicy(c, "sxx", "", "")
 	var out bytes.Buffer
-	ok, err := CheckURL(pol, "https://api.anthropic.com/", "", false, nil, &out)
+	ok, err := CheckURL(pol, "https://api.anthropic.com/", "", nil, false, nil, &out)
 	require.NoError(t, err)
 	assert.Equal(t, ok, false)
 	assert.ContainsString(t, out.String(), "harness hosts not merged")
 
-	_, err = CheckURL(pol, "https://", "GET", false, nil, &out)
+	_, err = CheckURL(pol, "https://", "GET", nil, false, nil, &out)
 	assert.Error(t, err, "bad url")
 
 	// behind the machine's proxy: upstream or direct, the credential redacted.
 	chain, err := proxy.NewChain("http://u:secret@proxy.corp:3128", "", ".ubuntu.com")
 	require.NoError(t, err)
 	out.Reset()
-	_, err = CheckURL(pol, "https://evil.test/", "GET", false, chain, &out)
+	_, err = CheckURL(pol, "https://evil.test/", "GET", nil, false, chain, &out)
 	require.NoError(t, err)
 	assert.ContainsString(t, out.String(), "via upstream http://u:xxxxx@proxy.corp:3128")
 	out.Reset()
-	_, err = CheckURL(pol, "https://archive.ubuntu.com/", "GET", false, chain, &out)
+	_, err = CheckURL(pol, "https://archive.ubuntu.com/", "GET", nil, false, chain, &out)
 	require.NoError(t, err)
 	assert.ContainsString(t, out.String(), "direct, not via the upstream")
 }

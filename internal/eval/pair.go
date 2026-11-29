@@ -389,6 +389,9 @@ func runPair(
 	if len(ea.KeyMisuse) > 0 {
 		lg.warn("%s key misuse: a placeholder was refused off its binding at %s", job.label, strings.Join(ea.KeyMisuse, ", "))
 	}
+	if ea.WhenErrors > 0 {
+		lg.warn("%s egress when failed on %d request(s), first: %s", job.label, ea.WhenErrors, ea.FirstWhen)
+	}
 	if sp != nil {
 		var denied []string
 		for _, f := range []string{"stage-egress.log", "collect-egress.log"} {
@@ -409,7 +412,7 @@ func runPair(
 		Sandbox: sbID, Driver: sb.Driver, SandNotBoxed: sandbox.TraitsOf(sb.Driver).Unboxed, Image: sb.Image, Sudo: h.spec.Sudo,
 		ExitCode: r.code, DurationS: round2(r.dur), Status: status, Error: errStr, BudgetKind: budgetKind, Synced: &synced,
 		PatsVersion:  version.Info.Version,
-		DeniedEgress: ea.Denied, BlockedEgress: ea.Blocked, FailedEgress: ea.Failed, KeyMisuse: ea.KeyMisuse,
+		DeniedEgress: ea.Denied, BlockedEgress: ea.Blocked, FailedEgress: ea.Failed, KeyMisuse: ea.KeyMisuse, WhenErrors: ea.WhenErrors,
 		Summary:    summarize(hd, filepath.Join(outDir, "stdout.log")),
 		Components: sb.Components,
 		Placed:     sb.Placed,

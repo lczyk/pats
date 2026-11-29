@@ -87,6 +87,9 @@ type Event struct {
 	MS         int64  `json:"ms,omitempty"`
 	Revocation string `json:"revocation,omitempty"` // mitm: good | unchecked
 	Key        string `json:"key,omitempty"`        // substituted: a held key went out in the request
+	// WhenError is the first entry's predicate that failed on the way to the
+	// verdict, and its message: "<entry>: <message>", keys masked.
+	WhenError string `json:"when_error,omitempty"`
 }
 
 func (p *Proxy) init() {
@@ -334,8 +337,9 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, req *http.Request) {
 		p.refuseKey(w, &ev)
 		return
 	}
-	v := p.Rule.Decide(host, port, req.Method, req.URL.Path, req.URL.RawQuery)
-	ev.Rule, ev.Reason = v.Rule, v.Reason
+	v := p.Rule.DecideReq(Req{Host: host, Port: port, Method: req.Method, Scheme: "http",
+		Path: req.URL.Path, RawQuery: req.URL.RawQuery, Header: req.Header})
+	ev.Rule, ev.Reason, ev.WhenError = v.Rule, v.Reason, p.maskKeys(v.WhenError)
 	// decided as plain http to that host and path: another scheme would be
 	// dialled on its own port, and an opaque target has no path to decide on.
 	if v.Allowed && (req.URL.Scheme != "http" || req.URL.Opaque != "") {
