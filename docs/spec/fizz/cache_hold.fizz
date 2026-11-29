@@ -1,0 +1,496 @@
+---
+options:
+  max_actions: 40
+  crash_on_yield: false
+action_options:
+  OriginChange:
+    max_actions: 1
+  Crash0:
+    max_actions: 1
+  Crash1:
+    max_actions: 1
+  NoStore0:
+    max_actions: 1
+  NoStore1:
+    max_actions: 1
+  Gone0:
+    max_actions: 1
+  Gone1:
+    max_actions: 1
+  BodyFail0:
+    max_actions: 1
+  BodyFail1:
+    max_actions: 1
+  PutFail0:
+    max_actions: 1
+  PutFail1:
+    max_actions: 1
+  Leave:
+    max_actions: 1
+deadlock_detection: true
+---
+# two caches of one invocation on one --cache-dir, and one key.
+#
+# models: docs/spec/cache-proxy.md, "the store" (the hold on a key, the mark
+# of an invocation on an object), "what is stored" (one fetch for a key inside
+# a cache, a fetch nobody waits on) and "freshness" (the check of an earlier
+# run's object). a design, not code: there is no cache yet. a model, not the
+# code.
+#
+# two cache processes share the directory and nothing else. each is asked for
+# the one key by its own requests, RQ of them. the origin's bytes are a
+# version number, which may change at any moment. an object in the directory
+# is a version and whether it carries this invocation's mark.
+#
+# run: timeout -s KILL 300 fizz cache_hold.fizz
+#      timeout -s KILL 300 fizz --preinit-hook 'PUT_FIRST = False' cache_hold.fizz   # must fail R1
+# bounds: one request a cache. OriginChange 2 and max_actions 60 pass too
+#      (12155 states). RQ = 2 outgrows 14 GiB within two minutes at any bound
+#      tried, so a second request a cache is not checked.
+#
+# requirements:
+# R1: THE SYSTEM SHALL NOT send two requests of one invocation different bytes
+#     for one key, of the requests it answers whole from a fetch it shares or
+#     from the directory.
+# R2: WHILE an object in the directory carries this invocation's mark, THE
+#     SYSTEM SHALL NOT replace or remove it.
+# R3: THE SYSTEM SHALL start a fetch or check of the key from its origin once
+#     in an invocation, and once more only for each one before it that ended
+#     without the object in place: an answer that may not be stored, a 404, a
+#     body that failed, a put that failed, a cache that died, every client
+#     gone.
+# R4: WHEN a request has reached a cache, THE SYSTEM SHALL answer it, whole
+#     from the cache or by its own request to the origin, or cut it short, and
+#     cut it short only when its cache died, its fetch's body or put failed,
+#     or its client left.
+# R5: THE SYSTEM SHALL hold a key only in a cache that is alive and is
+#     fetching or checking it.
+#
+# a request ends as: done (answered whole from a fetch it shared or from the
+# directory), own (its own request to the origin, as with no cache: an answer
+# that may not be stored, which the first asker is sent and each other asks
+# for again, or a 404 to a check) or cut, with why.
+#
+# what an action merges, and why that is safe:
+# - Arrive: a request reaching its cache, the look in the directory and, on a
+#   marked object, the whole answer. a marked object is never replaced (R2),
+#   so reading it late reads the same bytes.
+# - Look: the second look, taken with the hold. nothing puts or removes
+#   without the hold, so the look and what follows it see one directory.
+# - Answer: the origin's head. the version is sampled here, once: a body is
+#   the version its head was of. a 304 marks the object (a whole object
+#   renamed into place) and is then a placed object like a put one: its
+#   answers and the hold's release are Finish, so a crash between the mark
+#   and the answers is explored.
+# - Finish: the waiting requests' last byte and the hold let go. the object
+#   is in place by then, so the order of the two cannot matter.
+# - Leave: a client gone. the last one gone from a fetch that has no body
+#   whole yet abandons it in the same step: nothing is stored, the hold goes.
+#
+# decision the model forced (2026-11-29): the spec had a cache answer its own
+# waiting requests from its own file as the bytes arrive, and put the object
+# in place once it was whole. so a request could have all its bytes while the
+# object was not yet in place. a put that then failed, or a cache that then
+# died, let the hold go with nothing in the directory, the other cache fetched
+# for itself, and an origin that had changed meanwhile gave it other bytes:
+# R1 broken (PUT_FIRST = False). fixed by order: the object is put in place
+# before the last byte of it is sent to anyone (PUT_FIRST = True).
+#
+# not modelled: several keys (a cache holds one at a time and never waits for
+# a second while holding one, so keys do not meet), Range, HEAD and
+# conditional requests, the timeout on a stalled origin (a stall is a
+# BodyFail or NoStore that comes late), a full disk mid-body (BodyFail), the
+# invocation's own lock on the directory, and flock itself.
+
+RQ = 1            # requests a cache
+PUT_FIRST = True  # the object is in place before any request has all of it
+CACHES = 2
+CUT_WHY = ["died", "body", "put", "left"]
+
+action Init:
+    seeded = False
+    obj = None            # the directory: record(ver, mine) or None
+    hold = -1             # the cache holding the key, or -1
+    over = 1              # the origin's bytes, as a version
+    alive = [True, True]
+    cst = ["idle", "idle"]   # idle | want | look | fetch | stream | whole | placed | dead
+    check = [False, False]   # this fetch is a check of an earlier run's object
+    fv = [0, 0]              # the version a cache's placed object is of
+    reqs = [record(c=j // RQ, st="new", got=0, why="") for j in range(CACHES * RQ)]
+    sent = []             # the versions sent whole from a shared fetch or the directory
+    starts = 0            # fetches and checks started
+    failed = 0            # of those, ended without the object in place
+    puts = 0              # objects put in place with the mark
+    crossed = False       # a cache waited for the hold and found the other's object
+    took_over = False     # a cache took a hold a dead one had held
+    checked = False       # a 304 marked an earlier run's object
+    replaced = False      # a check fetched it again
+    gone = False          # a check removed it
+    abandoned = False     # a fetch every client left
+
+atomic action Seed:
+    require not seeded
+    oneof:
+        obj = None
+        obj = record(ver=1, mine=False)
+    seeded = True
+
+atomic action OriginChange:
+    require seeded
+    over = over + 1
+
+atomic action Arrive:
+    require seeded
+    i = oneof [j for j in range(len(reqs)) if reqs[j].st == "new"]
+    c = reqs[i].c
+    if not alive[c]:
+        reqs[i].st = "cut"
+        reqs[i].why = "died"
+    elif obj != None and obj.mine:
+        reqs[i].st = "done"
+        reqs[i].got = obj.ver
+        if obj.ver not in sent:
+            sent.append(obj.ver)
+    elif cst[c] == "stream" or cst[c] == "whole":
+        reqs[i].st = "recv"
+    else:
+        reqs[i].st = "wait"
+        if cst[c] == "idle":
+            cst[c] = "want"
+
+# a client gives up. the last one gone from a fetch with no body whole yet
+# abandons it.
+atomic action Leave:
+    i = oneof [j for j in range(len(reqs)) if reqs[j].st == "wait" or reqs[j].st == "recv"]
+    c = reqs[i].c
+    reqs[i].st = "cut"
+    reqs[i].why = "left"
+    left = len([r for r in reqs if r.c == c and (r.st == "wait" or r.st == "recv")])
+    if left == 0 and alive[c] and cst[c] in ["want", "look", "fetch", "stream"]:
+        if cst[c] in ["fetch", "stream"]:
+            failed = failed + 1
+            abandoned = True
+        if hold == c:
+            hold = -1
+        cst[c] = "idle"
+
+# ---- cache 0 ----
+
+atomic fair action TakeHold0:
+    require alive[0] and cst[0] == "want" and hold == -1
+    hold = 0
+    cst[0] = "look"
+
+atomic fair action Look0:
+    require alive[0] and cst[0] == "look"
+    if obj != None and obj.mine:
+        for j in range(len(reqs)):
+            if reqs[j].c == 0 and reqs[j].st == "wait":
+                reqs[j].st = "done"
+                reqs[j].got = obj.ver
+        if obj.ver not in sent:
+            sent.append(obj.ver)
+        crossed = True
+        hold = -1
+        cst[0] = "idle"
+    else:
+        check[0] = obj != None
+        starts = starts + 1
+        cst[0] = "fetch"
+
+# the origin's head: a 304 to a check of bytes that have not changed, else a
+# body that may be stored.
+atomic fair action Answer0:
+    require alive[0] and cst[0] == "fetch"
+    if check[0] and obj != None and over == obj.ver:
+        obj = record(ver=obj.ver, mine=True)
+        fv[0] = obj.ver
+        checked = True
+        cst[0] = "placed"
+    else:
+        if check[0]:
+            replaced = True
+        fv[0] = over
+        for j in range(len(reqs)):
+            if reqs[j].c == 0 and reqs[j].st == "wait":
+                reqs[j].st = "recv"
+        cst[0] = "stream"
+
+# an answer that may not be stored, or an origin that is down: the first
+# asker is sent it, the others each ask the origin for themselves.
+atomic action NoStore0:
+    require alive[0] and cst[0] == "fetch"
+    for j in range(len(reqs)):
+        if reqs[j].c == 0 and reqs[j].st == "wait":
+            reqs[j].st = "own"
+    failed = failed + 1
+    hold = -1
+    cst[0] = "idle"
+
+# a 404 to a check: the earlier run's object goes, the answer is passed on.
+atomic action Gone0:
+    require alive[0] and cst[0] == "fetch" and check[0] and obj != None
+    obj = None
+    gone = True
+    for j in range(len(reqs)):
+        if reqs[j].c == 0 and reqs[j].st == "wait":
+            reqs[j].st = "own"
+    failed = failed + 1
+    hold = -1
+    cst[0] = "idle"
+
+atomic action BodyFail0:
+    require alive[0] and cst[0] == "stream"
+    for j in range(len(reqs)):
+        if reqs[j].c == 0 and reqs[j].st == "recv":
+            reqs[j].st = "cut"
+            reqs[j].why = "body"
+    failed = failed + 1
+    hold = -1
+    cst[0] = "idle"
+
+atomic fair action BodyDone0:
+    require alive[0] and cst[0] == "stream"
+    if not PUT_FIRST:
+        for j in range(len(reqs)):
+            if reqs[j].c == 0 and reqs[j].st == "recv":
+                reqs[j].st = "done"
+                reqs[j].got = fv[0]
+        if fv[0] not in sent:
+            sent.append(fv[0])
+    cst[0] = "whole"
+
+atomic fair action Put0:
+    require alive[0] and cst[0] == "whole"
+    if obj == None or not obj.mine:
+        obj = record(ver=fv[0], mine=True)
+        puts = puts + 1
+    cst[0] = "placed"
+
+atomic action PutFail0:
+    require alive[0] and cst[0] == "whole"
+    for j in range(len(reqs)):
+        if reqs[j].c == 0 and reqs[j].st == "recv":
+            reqs[j].st = "cut"
+            reqs[j].why = "put"
+    failed = failed + 1
+    hold = -1
+    cst[0] = "idle"
+
+atomic fair action Finish0:
+    require alive[0] and cst[0] == "placed"
+    for j in range(len(reqs)):
+        if reqs[j].c == 0 and (reqs[j].st == "recv" or reqs[j].st == "wait"):
+            reqs[j].st = "done"
+            reqs[j].got = fv[0]
+    if fv[0] not in sent:
+        sent.append(fv[0])
+    hold = -1
+    cst[0] = "idle"
+
+atomic action Crash0:
+    require seeded and alive[0]
+    alive[0] = False
+    if cst[0] in ["fetch", "stream", "whole"]:
+        failed = failed + 1
+    for j in range(len(reqs)):
+        if reqs[j].c == 0 and (reqs[j].st == "wait" or reqs[j].st == "recv"):
+            reqs[j].st = "cut"
+            reqs[j].why = "died"
+    if hold == 0:
+        hold = -1
+        if cst[1] == "want":
+            took_over = True
+    cst[0] = "dead"
+
+# ---- cache 1 ----
+
+atomic fair action TakeHold1:
+    require alive[1] and cst[1] == "want" and hold == -1
+    hold = 1
+    cst[1] = "look"
+
+atomic fair action Look1:
+    require alive[1] and cst[1] == "look"
+    if obj != None and obj.mine:
+        for j in range(len(reqs)):
+            if reqs[j].c == 1 and reqs[j].st == "wait":
+                reqs[j].st = "done"
+                reqs[j].got = obj.ver
+        if obj.ver not in sent:
+            sent.append(obj.ver)
+        crossed = True
+        hold = -1
+        cst[1] = "idle"
+    else:
+        check[1] = obj != None
+        starts = starts + 1
+        cst[1] = "fetch"
+
+# the origin's head: a 304 to a check of bytes that have not changed, else a
+# body that may be stored.
+atomic fair action Answer1:
+    require alive[1] and cst[1] == "fetch"
+    if check[1] and obj != None and over == obj.ver:
+        obj = record(ver=obj.ver, mine=True)
+        fv[1] = obj.ver
+        checked = True
+        cst[1] = "placed"
+    else:
+        if check[1]:
+            replaced = True
+        fv[1] = over
+        for j in range(len(reqs)):
+            if reqs[j].c == 1 and reqs[j].st == "wait":
+                reqs[j].st = "recv"
+        cst[1] = "stream"
+
+# an answer that may not be stored, or an origin that is down: the first
+# asker is sent it, the others each ask the origin for themselves.
+atomic action NoStore1:
+    require alive[1] and cst[1] == "fetch"
+    for j in range(len(reqs)):
+        if reqs[j].c == 1 and reqs[j].st == "wait":
+            reqs[j].st = "own"
+    failed = failed + 1
+    hold = -1
+    cst[1] = "idle"
+
+# a 404 to a check: the earlier run's object goes, the answer is passed on.
+atomic action Gone1:
+    require alive[1] and cst[1] == "fetch" and check[1] and obj != None
+    obj = None
+    gone = True
+    for j in range(len(reqs)):
+        if reqs[j].c == 1 and reqs[j].st == "wait":
+            reqs[j].st = "own"
+    failed = failed + 1
+    hold = -1
+    cst[1] = "idle"
+
+atomic action BodyFail1:
+    require alive[1] and cst[1] == "stream"
+    for j in range(len(reqs)):
+        if reqs[j].c == 1 and reqs[j].st == "recv":
+            reqs[j].st = "cut"
+            reqs[j].why = "body"
+    failed = failed + 1
+    hold = -1
+    cst[1] = "idle"
+
+atomic fair action BodyDone1:
+    require alive[1] and cst[1] == "stream"
+    if not PUT_FIRST:
+        for j in range(len(reqs)):
+            if reqs[j].c == 1 and reqs[j].st == "recv":
+                reqs[j].st = "done"
+                reqs[j].got = fv[1]
+        if fv[1] not in sent:
+            sent.append(fv[1])
+    cst[1] = "whole"
+
+atomic fair action Put1:
+    require alive[1] and cst[1] == "whole"
+    if obj == None or not obj.mine:
+        obj = record(ver=fv[1], mine=True)
+        puts = puts + 1
+    cst[1] = "placed"
+
+atomic action PutFail1:
+    require alive[1] and cst[1] == "whole"
+    for j in range(len(reqs)):
+        if reqs[j].c == 1 and reqs[j].st == "recv":
+            reqs[j].st = "cut"
+            reqs[j].why = "put"
+    failed = failed + 1
+    hold = -1
+    cst[1] = "idle"
+
+atomic fair action Finish1:
+    require alive[1] and cst[1] == "placed"
+    for j in range(len(reqs)):
+        if reqs[j].c == 1 and (reqs[j].st == "recv" or reqs[j].st == "wait"):
+            reqs[j].st = "done"
+            reqs[j].got = fv[1]
+    if fv[1] not in sent:
+        sent.append(fv[1])
+    hold = -1
+    cst[1] = "idle"
+
+atomic action Crash1:
+    require seeded and alive[1]
+    alive[1] = False
+    if cst[1] in ["fetch", "stream", "whole"]:
+        failed = failed + 1
+    for j in range(len(reqs)):
+        if reqs[j].c == 1 and (reqs[j].st == "wait" or reqs[j].st == "recv"):
+            reqs[j].st = "cut"
+            reqs[j].why = "died"
+    if hold == 1:
+        hold = -1
+        if cst[0] == "want":
+            took_over = True
+    cst[1] = "dead"
+
+atomic action Idle:
+    require seeded
+    require len([r for r in reqs if r.st == "new" or r.st == "wait" or r.st == "recv"]) == 0
+    pass
+
+# R1
+always assertion OneAnswer:
+    return len(sent) <= 1
+
+# R2
+transition assertion MarkedStays(before, after):
+    if before.obj == None or not before.obj.mine:
+        return True
+    return after.obj != None and after.obj.mine and after.obj.ver == before.obj.ver
+
+# R3
+always assertion FetchedOnce:
+    return puts <= 1 and starts <= 1 + failed
+
+# R4: nobody is left waiting.
+always eventually assertion Answered:
+    return len([r for r in reqs if r.st == "wait" or r.st == "recv"]) == 0
+
+# R4: an answered request was sent the bytes of a version, a cut one has a cause.
+always assertion EndsWell:
+    for r in reqs:
+        if r.st == "done" and r.got == 0:
+            return False
+        if r.st == "cut" and r.why not in CUT_WHY:
+            return False
+        if r.st == "cut" and r.why == "died" and alive[r.c]:
+            return False
+    return True
+
+# R5
+always assertion HoldByLive:
+    if hold == -1:
+        return cst[0] in ["idle", "want", "dead"] and cst[1] in ["idle", "want", "dead"]
+    other = 1 - hold
+    return alive[hold] and cst[hold] in ["look", "fetch", "stream", "whole", "placed"] and cst[other] in ["idle", "want", "dead"]
+
+# coverage
+exists assertion SecondCacheWaitedAndWasServed:
+    return crossed and puts == 1 and len([r for r in reqs if r.st == "done"]) == CACHES * RQ
+
+exists assertion TookOverFromTheDead:
+    return took_over and puts == 1
+
+exists assertion Checked304:
+    return checked and puts == 0 and len([r for r in reqs if r.st == "done"]) == CACHES * RQ
+
+exists assertion CheckReplaced:
+    return replaced and puts == 1
+
+exists assertion CheckGone:
+    return gone
+
+exists assertion FetchedAgainAfterALoss:
+    return starts == 2 and puts == 1
+
+exists assertion AbandonedThenFetchedByTheOther:
+    return abandoned and puts == 1
