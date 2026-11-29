@@ -44,6 +44,10 @@ type Spec struct {
 	Mounts  []Mount           // extra host->container binds (e.g. creds, home)
 	Egress  Egress            // outbound network policy (zero value = open)
 	Sudo    bool              // the agent may sudo (lxd only)
+	// Upstream is the proxy this start reaches the internet through, in
+	// place of the machine's: the run's cache, scoped to the start
+	// (docs/spec/cache-proxy.md). nil: the machine's, if any.
+	Upstream *MachineProxy
 	// Progress, when set, gets a line for each step of a start worth
 	// saying: a try that failed and is made again.
 	Progress func(msg string)
@@ -297,6 +301,11 @@ func (c *container) Run(ctx context.Context, spec Spec, stdout, stderr io.Writer
 // exec. the workdir and mounts are bound, so the agent's files are on the
 // host as it writes them.
 func (c *container) Start(ctx context.Context, spec Spec) (Session, error) {
+	if spec.Upstream != nil {
+		cc := *c
+		cc.o.Machine = spec.Upstream
+		c = &cc
+	}
 	abs, err := filepath.Abs(spec.Workdir)
 	if err != nil {
 		return nil, fmt.Errorf("%w: resolve workdir: %w", ErrLaunch, err)

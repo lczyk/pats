@@ -188,8 +188,10 @@ type pairMeta struct {
 	// WhenErrors counts the requests an entry's when failed on
 	// (docs/spec/egress-when.md): a predicate's bug, or a request bent to
 	// trip it.
-	WhenErrors int           `json:"when_errors,omitempty"`
-	Egress     *egressRecord `json:"egress,omitempty"`
+	WhenErrors int `json:"when_errors,omitempty"`
+	// Cache is what the run's cache did for the pair (cache.go).
+	Cache  *cacheRecord  `json:"cache,omitempty"`
+	Egress *egressRecord `json:"egress,omitempty"`
 	// Nested is what the sandbox's nested declaration found, absent when
 	// it made none (docs/spec/nested.md).
 	Nested *nestedRecord `json:"nested,omitempty"`

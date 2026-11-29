@@ -29,6 +29,8 @@ const runsSubdir = ".pats/runs"
 
 // Options configures a run.
 type Options struct {
+	// caches are the invocation's caches, one a place (cache.go); nil for none.
+	caches    *runCache
 	ConfigDir string    // dir holding pats.yaml -- prompt/script paths resolve against it
 	Now       time.Time // wall clock, for the run-dir slug (injectable for tests)
 	Out       io.Writer // progress + host script output
@@ -191,6 +193,14 @@ func Run(cfg *config.Config, opts Options) (_ string, err error) {
 	opts.ledger = newUnstartedLedger(opts.Budget)
 	g := newPreflightGate()
 	jobs := resolveJobs(opts.Jobs, func() int { return autoCPUs(ctx, cfg, pairs) })
+
+	// the caches, before any sandbox of their places starts.
+	rc, err := startCaches(ctx, cfg, pairs, lg)
+	if err != nil {
+		return "", err
+	}
+	defer rc.stop()
+	opts.caches = rc
 
 	// the repeats (docs/spec/repeats.md): each an ordinary run with its own
 	// run dir, all through one queue; what is above happens once for all.
