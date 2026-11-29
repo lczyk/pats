@@ -15,13 +15,19 @@ sandbox:
       cache:                       # what may be kept for this sandbox's pairs
         - archive.ubuntu.com       # a host: its plain http
         - .ubuntu.com              # a suffix
+        - 'github.com/*/*/releases/download/**'  # a url entry: this host's https is terminated
         - match: ports.ubuntu.com
           key: out.key(req.host + req.path)  # name the object yourself: a starlark script
 ```
 
 - **entries** are hosts, as an egress `allow` writes them: a host, a `.suffix`, an optional port (without one, 80
-  and 443). a mapping takes `match` and a `key`. a path (`host/**`), an `except` and a `when` need tls termination,
-  which the cache does not do yet, and are load errors.
+  and 443). a mapping takes `match`, `except` and a `key`. a `when` is a load error for now.
+- **a url entry** (one with a path) has the cache terminate its host's tls: it presents a leaf from its own CA, minted
+  per run, sees each request and keeps what it may. a bare host entry on a host a url entry terminates covers its
+  https too. an `except` needs a url entry. a host no url entry names keeps its https a tunnel.
+- **the cache's CA** reaches every sandbox behind the cache and a pair's own egress proxy, appended to the trust a
+  machine proxy's CA takes. a pair's own CA stays beside it, so a pair that terminates a host and a cache that
+  terminates it too both verify. a tool that pins certificates fails on a terminated host: keep its hosts bare.
 - **`key`** names the object a request is: a starlark script, one line or many, handed `req`, `re` and `out` as an
   egress `when` is, that calls `out.key(<name>)`. one that names nothing passes the request on to the next entry.
   without a `key` the key is the url.
@@ -33,11 +39,12 @@ sandbox:
 
 ## what is kept
 
-a `GET` with no body and no `Authorization`, `Cookie` or user in the url, answered by a whole `200` with no
+a `GET` with no body and no `Authorization`, `Cookie`, `Origin` or user in the url, answered by a whole `200` with no
 `Set-Cookie`, no `Cache-Control: no-store` and no `Vary` beyond `Accept-Encoding`. `private` and `max-age` are not
 read: an object fetched in a run stays as it is until the run ends, so every pair sees one snapshot. a `HEAD`, one
 range and a conditional request are answered from a kept object. what an entry does not cover passes through as
-with no cache. https on a covered host is a tunnel, as it is not decrypted.
+with no cache. https on a host no url entry names is a tunnel, as it is not decrypted. a `Vary` on `Authorization`,
+`Cookie` or `Origin` is moot, since a request carrying one is never served from the store.
 
 ## the record
 
