@@ -1,0 +1,286 @@
+package cache
+
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/lczyk/assert"
+	"github.com/lczyk/assert/require"
+)
+
+type origin struct {
+	*httptest.Server
+	hits atomic.Int32
+	body atomic.Value // string
+	hdr  http.Header
+	hold chan struct{} // nil: answer at once
+}
+
+func newOrigin(t *testing.T) *origin {
+	o := &origin{hdr: http.Header{}}
+	o.body.Store("v1")
+	o.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		o.hits.Add(1)
+		for k, v := range o.hdr {
+			w.Header()[k] = v
+		}
+		if o.hold != nil {
+			<-o.hold
+		}
+		io.WriteString(w, o.body.Load().(string)+":"+r.URL.Path)
+	}))
+	t.Cleanup(o.Close)
+	return o
+}
+
+func (o *origin) host() string { return strings.TrimPrefix(o.URL, "http://") }
+
+type logBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) lines(t *testing.T) []Line {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []Line
+	sc := bufio.NewScanner(strings.NewReader(l.b.String()))
+	for sc.Scan() {
+		var ln Line
+		require.NoError(t, json.Unmarshal(sc.Bytes(), &ln))
+		out = append(out, ln)
+	}
+	return out
+}
+
+func results(ls []Line) []string {
+	var out []string
+	for _, l := range ls {
+		r := l.Result
+		if l.Reason != "" {
+			r += "/" + l.Reason
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func newCache(t *testing.T, cfg Config) (*Server, *logBuf, string) {
+	t.Helper()
+	var lb logBuf
+	if cfg.Mark == "" {
+		cfg.Mark = "run1"
+	}
+	s, err := New(cfg, t.TempDir(), nil, &lb)
+	require.NoError(t, err)
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	return s, &lb, srv.URL
+}
+
+func client(proxyURL string, user, pass string) *http.Client {
+	u, _ := url.Parse(proxyURL)
+	if user != "" {
+		u.User = url.UserPassword(user, pass)
+	}
+	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u), DisableCompression: true}}
+}
+
+func get(t *testing.T, c *http.Client, u string, h map[string]string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest("GET", u, nil)
+	for k, v := range h {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func onePolicy(o *origin) Config {
+	return Config{Policies: map[string]Policy{"p": {Entries: []RawEntry{{Match: o.host()}}, AllowPrivate: true}}}
+}
+
+func TestMissThenHit(t *testing.T) {
+	o := newOrigin(t)
+	_, lb, purl := newCache(t, onePolicy(o))
+	c := client(purl, "", "")
+	code, body := get(t, c, o.URL+"/a.deb", nil)
+	assert.Equal(t, code, 200)
+	assert.Equal(t, body, "v1:/a.deb")
+	o.body.Store("v2") // frozen within the run
+	_, body = get(t, c, o.URL+"/a.deb", nil)
+	assert.Equal(t, body, "v1:/a.deb")
+	assert.Equal(t, o.hits.Load(), int32(1))
+	ls := lb.lines(t)
+	assert.EqualArrays(t, results(ls), []string{"miss", "hit"})
+	assert.That(t, ls[1].FetchMS >= 0 && ls[1].Stored != "", "%+v", ls[1])
+}
+
+func TestManyAtOnceFetchOnce(t *testing.T) {
+	o := newOrigin(t)
+	o.hold = make(chan struct{})
+	_, lb, purl := newCache(t, onePolicy(o))
+	c := client(purl, "", "")
+	var wg sync.WaitGroup
+	bodies := make([]string, 20)
+	for i := range bodies {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, bodies[i] = get(t, c, o.URL+"/big", nil)
+		}()
+	}
+	for o.hits.Load() == 0 {
+		// the first fetch has reached the origin
+	}
+	close(o.hold)
+	wg.Wait()
+	for _, b := range bodies {
+		assert.Equal(t, b, "v1:/big")
+	}
+	assert.Equal(t, o.hits.Load(), int32(1))
+	assert.Equal(t, len(lb.lines(t)), 20)
+}
+
+func TestStoreRules(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hdr    http.Header
+		req    map[string]string
+		reason string
+	}{
+		"set-cookie":    {hdr: http.Header{"Set-Cookie": {"a=b"}}, reason: "set-cookie"},
+		"no-store":      {hdr: http.Header{"Cache-Control": {"private, no-store"}}, reason: "no-store"},
+		"vary":          {hdr: http.Header{"Vary": {"Accept-Encoding, Accept"}}, reason: "vary"},
+		"authorization": {req: map[string]string{"Authorization": "Bearer x"}, reason: "credentials"},
+		"cookie":        {req: map[string]string{"Cookie": "a=b"}, reason: "credentials"},
+		"if-match":      {req: map[string]string{"If-Match": `"x"`}, reason: "precondition"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newOrigin(t)
+			o.hdr = tc.hdr
+			_, lb, purl := newCache(t, onePolicy(o))
+			c := client(purl, "", "")
+			get(t, c, o.URL+"/x", tc.req)
+			get(t, c, o.URL+"/x", tc.req)
+			assert.Equal(t, o.hits.Load(), int32(2))
+			assert.EqualArrays(t, results(lb.lines(t)), []string{"bypass/" + tc.reason, "bypass/" + tc.reason})
+		})
+	}
+	// private and max-age are not read.
+	o := newOrigin(t)
+	o.hdr = http.Header{"Cache-Control": {"private, max-age=0"}, "Vary": {"Accept-Encoding"}}
+	_, _, purl := newCache(t, onePolicy(o))
+	c := client(purl, "", "")
+	get(t, c, o.URL+"/x", nil)
+	get(t, c, o.URL+"/x", nil)
+	assert.Equal(t, o.hits.Load(), int32(1))
+}
+
+func TestServedFromAnObject(t *testing.T) {
+	o := newOrigin(t)
+	o.hdr = http.Header{"Etag": {`"e1"`}, "Content-Type": {"application/octet-stream"}}
+	_, lb, purl := newCache(t, onePolicy(o))
+	c := client(purl, "", "")
+	get(t, c, o.URL+"/f", nil)
+
+	code, body := get(t, c, o.URL+"/f", map[string]string{"Range": "bytes=0-1"})
+	assert.Equal(t, code, http.StatusPartialContent)
+	assert.Equal(t, body, "v1")
+	code, _ = get(t, c, o.URL+"/f", map[string]string{"If-None-Match": `"e1"`})
+	assert.Equal(t, code, http.StatusNotModified)
+	resp, err := c.Head(o.URL + "/f")
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Equal(t, resp.StatusCode, 200)
+	assert.Equal(t, o.hits.Load(), int32(1))
+	assert.EqualArrays(t, results(lb.lines(t)), []string{"miss", "hit", "hit", "hit"})
+}
+
+func TestUncoveredPassesWithoutALine(t *testing.T) {
+	o := newOrigin(t)
+	cfg := Config{Policies: map[string]Policy{"p": {Entries: []RawEntry{{Match: "elsewhere.test"}}, AllowPrivate: true}}}
+	_, lb, purl := newCache(t, cfg)
+	c := client(purl, "", "")
+	code, _ := get(t, c, o.URL+"/x", nil)
+	assert.Equal(t, code, 200)
+	get(t, c, o.URL+"/x", nil)
+	assert.Equal(t, o.hits.Load(), int32(2))
+	assert.Equal(t, len(lb.lines(t)), 0)
+}
+
+func TestScopesAndTokens(t *testing.T) {
+	o := newOrigin(t)
+	cfg := Config{Secret: "s3cret", Policies: map[string]Policy{
+		"a": {Entries: []RawEntry{{Match: o.host()}}, AllowPrivate: true},
+		"b": {Entries: []RawEntry{{Match: "elsewhere.test"}}, AllowPrivate: true},
+	}}
+	_, lb, purl := newCache(t, cfg)
+
+	code, _ := get(t, client(purl, "", ""), o.URL+"/x", nil)
+	assert.Equal(t, code, http.StatusProxyAuthRequired)
+	code, _ = get(t, client(purl, "a~p1", "wrong"), o.URL+"/x", nil)
+	assert.Equal(t, code, http.StatusProxyAuthRequired)
+
+	u, p := Token("s3cret", "a", "pair-1")
+	get(t, client(purl, u, p), o.URL+"/x", nil)
+	u, p = Token("s3cret", "b", "pair-2")
+	get(t, client(purl, u, p), o.URL+"/x", nil) // not covered for b
+	assert.Equal(t, o.hits.Load(), int32(2))
+	ls := lb.lines(t)
+	assert.Equal(t, len(ls), 1)
+	assert.Equal(t, ls[0].Pair, "pair-1")
+}
+
+func TestGuardRefusesPrivate(t *testing.T) {
+	o := newOrigin(t)
+	cfg := Config{Policies: map[string]Policy{"p": {Entries: []RawEntry{{Match: o.host()}}}}}
+	_, lb, purl := newCache(t, cfg)
+	code, _ := get(t, client(purl, "", ""), o.URL+"/x", nil)
+	assert.Equal(t, code, http.StatusBadGateway)
+	assert.EqualArrays(t, results(lb.lines(t)), []string{"failed/refused"})
+}
+
+func TestKey(t *testing.T) {
+	o := newOrigin(t)
+	cfg := Config{Policies: map[string]Policy{"p": {Entries: []RawEntry{
+		{Match: o.host(), Key: "if req.path.startswith(\"/skip\"):\n    return None\nreturn req.host + req.path"},
+	}, AllowPrivate: true}}}
+	_, lb, purl := newCache(t, cfg)
+	c := client(purl, "", "")
+	_, a := get(t, c, o.URL+"/f?sig=1", nil)
+	_, b := get(t, c, o.URL+"/f?sig=2", nil)
+	assert.Equal(t, a, b)
+	get(t, c, o.URL+"/skip", nil)
+	get(t, c, o.URL+"/skip", nil)
+	assert.Equal(t, o.hits.Load(), int32(3))
+	assert.EqualArrays(t, results(lb.lines(t)), []string{"miss", "hit"})
+}
+
+func TestEntriesAtLoad(t *testing.T) {
+	for raw, want := range map[string]string{
+		"a.test/**":     "terminates its host",
+		"GET a.test/**": "a method",
+	} {
+		_, err := RawEntry{Match: raw}.Parse()
+		assert.Error(t, err, want, raw)
+	}
+	_, err := RawEntry{Match: "a.test", Key: "nothere"}.Parse()
+	assert.Error(t, err, "undefined")
+}
