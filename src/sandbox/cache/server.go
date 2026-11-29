@@ -20,8 +20,10 @@ import (
 	"time"
 
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 
 	"github.com/lczyk/pats/src/sandbox/proxy"
+	"github.com/lczyk/pats/src/starlib"
 )
 
 // Policy is what one scope may have cached and may reach.
@@ -357,21 +359,19 @@ func (s *Server) walk(sc *scope, q proxy.Req) (key string, covered bool, why str
 		if e.key == nil {
 			return defaultKey(q), true, ""
 		}
-		v, err := e.key.Call(proxy.ReqValue(q), nil)
-		if err != nil {
+		k := &starlib.Once{Name: "out.key"}
+		out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"key": k.Builtin()})
+		if err := e.key.Run(starlark.StringDict{"req": proxy.ReqValue(q), "re": starlib.Re, "out": out}, nil); err != nil {
 			return "", false, "key-error"
 		}
-		switch v := v.(type) {
-		case starlark.NoneType:
-			continue
-		case starlark.String:
-			if len(v) == 0 || len(v) > 1024 {
-				return "", false, "key-error"
-			}
-			return "key:" + hashText(e.Raw.Key) + ":" + string(v), true, ""
-		default:
+		if !k.Called {
+			continue // not this one
+		}
+		name, ok := k.Value.(starlark.String)
+		if !ok || len(name) == 0 || len(name) > 1024 {
 			return "", false, "key-error"
 		}
+		return "key:" + hashText(e.Raw.Key) + ":" + string(name), true, ""
 	}
 	return "", false, ""
 }
