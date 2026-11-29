@@ -760,7 +760,10 @@ step 1, on branch `cache-proxy`:
   inside a cache, the object put in place before its first asker's last byte; the store rules, `HEAD`, one range
   and a conditional request from an object; `cache.log` routed into each run dir and each pair's record written once
   the caches' logs are drained; `pats cache run`.
-- **departures**: a request that waits on another's fetch gets the object once it is whole, not as it grows.
+- **departures**: a request that waits on another's fetch gets the object once it is whole, not as it grows. a
+  fetch is never abandoned: it runs to its end whoever has gone, and a first asker that stops reading for 30s is
+  dropped while the fetch goes on. both are narrower than "what is stored" allows, and `fizz/cache_hold.fizz`
+  still holds of them.
   several ranges are answered from the object (net/http's `ServeContent`), not sent to the origin. the record has no
   entries in force or store path yet. the run's closing line and `pats report` say nothing of the cache yet.
 - **not yet**: tls termination and url entries (step 2), `--cache-dir`, its lock, the hold across caches and the
