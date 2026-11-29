@@ -419,7 +419,6 @@ func runPair(
 		ExitCode: r.code, DurationS: round2(r.dur), Status: status, Error: errStr, BudgetKind: budgetKind, Synced: &synced,
 		PatsVersion:  version.Info.Version,
 		DeniedEgress: ea.Denied, BlockedEgress: ea.Blocked, FailedEgress: ea.Failed, KeyMisuse: ea.KeyMisuse, WhenErrors: ea.WhenErrors,
-		Cache:      readCacheRecord(runDir, job.label),
 		Summary:    summarize(hd, filepath.Join(outDir, "stdout.log")),
 		Components: sb.Components,
 		Placed:     sb.Placed,
