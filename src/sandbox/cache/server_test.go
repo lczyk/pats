@@ -278,7 +278,6 @@ func TestKey(t *testing.T) {
 
 func TestEntriesAtLoad(t *testing.T) {
 	for raw, want := range map[string]string{
-		"a.test/**":     "terminates its host",
 		"GET a.test/**": "a method",
 	} {
 		_, err := RawEntry{Match: raw}.Parse()
@@ -286,6 +285,10 @@ func TestEntriesAtLoad(t *testing.T) {
 	}
 	_, err := RawEntry{Match: "a.test", Key: "nothere"}.Parse()
 	assert.Error(t, err, "undefined")
+	_, err = RawEntry{Match: "a.test/**", When: "out.match(True)"}.Parse()
+	assert.Error(t, err, "not taken yet")
+	_, err = RawEntry{Match: "a.test/**"}.Parse()
+	assert.NoError(t, err)
 }
 
 func TestKeyErrors(t *testing.T) {

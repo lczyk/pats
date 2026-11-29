@@ -164,8 +164,8 @@ func (r RawEntry) Parse() (Entry, error) {
 	if e.Methods() != nil {
 		return Entry{}, errors.New("a method has no place in a cache entry: a cache keeps answers to GET")
 	}
-	if e.URL() {
-		return Entry{}, errors.New("a url entry terminates its host's tls, which the cache does not do yet: write the host alone")
+	if r.When != "" {
+		return Entry{}, errors.New("a when on a cache entry is not taken yet")
 	}
 	out := Entry{Raw: r, e: e}
 	if r.Key != "" {
@@ -188,6 +188,9 @@ func ParseList(raws []RawEntry) ([]Entry, error) {
 	}
 	return out, nil
 }
+
+// URL says whether the entry names a path, and so terminates its host.
+func (e Entry) URL() bool { return e.e.URL() }
 
 // Host is the entry's host part as written.
 func (e Entry) Host() string { return e.e.Raw }
