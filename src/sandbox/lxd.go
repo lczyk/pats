@@ -699,3 +699,20 @@ func sortedKeys(m map[string]string) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+// ResolvedRemote is the lxd remote a sandbox of o runs on: o's, or the
+// cli's default when o names none, so two spellings of one server are one.
+// "" for any other driver, or when the default cannot be read.
+func ResolvedRemote(ctx context.Context, o Options) string {
+	if o.Driver != LXDDriver {
+		return ""
+	}
+	if o.Remote != "" {
+		return o.Remote
+	}
+	r, err := newLXD(defaultProcess, lxcCLI, o).defaultRemote(ctx)
+	if err != nil {
+		return ""
+	}
+	return r
+}

@@ -3,7 +3,9 @@ package cache
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -342,4 +344,36 @@ func TestReachPartitionsTheStore(t *testing.T) {
 	code, _ := get(t, client(purl, u, p), o.URL+"/x", nil)
 	assert.Equal(t, code, http.StatusBadGateway)
 	assert.EqualArrays(t, results(lb.lines(t)), []string{"miss", "failed/refused"})
+}
+
+// a tunnel's success has no framing, and the bytes after it are the origin's.
+func TestTunnelAnswer(t *testing.T) {
+	o := newOrigin(t)
+	_, _, purl := newCache(t, onePolicy(o))
+	conn, err := net.Dial("tcp", strings.TrimPrefix(purl, "http://"))
+	require.NoError(t, err)
+	defer conn.Close()
+	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", o.host(), o.host())
+	br := bufio.NewReader(conn)
+	status, err := br.ReadString('\n')
+	require.NoError(t, err)
+	assert.ContainsString(t, status, " 200 ")
+	blank, err := br.ReadString('\n')
+	require.NoError(t, err)
+	assert.Equal(t, blank, "\r\n")
+	fmt.Fprintf(conn, "GET /t HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", o.host())
+	resp, err := http.ReadResponse(br, nil)
+	require.NoError(t, err)
+	b, _ := io.ReadAll(resp.Body)
+	assert.Equal(t, string(b), "v1:/t")
+}
+
+func TestLogRedactsAPassword(t *testing.T) {
+	o := newOrigin(t)
+	_, lb, purl := newCache(t, onePolicy(o))
+	u := strings.Replace(o.URL, "http://", "http://user:hunter2@", 1)
+	get(t, client(purl, "", ""), u+"/x", nil)
+	ls := lb.lines(t)
+	require.Equal(t, len(ls), 1)
+	assert.That(t, !strings.Contains(ls[0].URL, "hunter2"), "%s", ls[0].URL)
 }

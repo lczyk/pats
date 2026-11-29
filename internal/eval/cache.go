@@ -24,17 +24,19 @@ import (
 type runCache struct {
 	secret  string
 	byPlace map[string]*sandbox.CacheService
+	placeOf map[string]string // sandbox name -> its place
 	machine *sandbox.MachineProxy
 	log     *cacheLog
 }
 
-// placeKey names a sandbox's place: its driver and, under lxd, its server.
-func placeKey(sb config.Sandbox) string {
+// placeKey names a sandbox's place: its driver and, under lxd, its server,
+// the cli's default remote spelled out where the sandbox names none.
+func placeKey(ctx context.Context, sb config.Sandbox) string {
 	d := sb.Driver
 	if d == "" {
 		d = "docker"
 	}
-	return d + "\x00" + sb.Remote
+	return d + "\x00" + sandbox.ResolvedRemote(ctx, placeOptions(sb))
 }
 
 // policyName is the policy a pair's start is scoped to: its sandbox's list,
@@ -82,6 +84,7 @@ func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPai
 	}
 	configs := map[string]*cache.Config{}
 	places := map[string]config.Sandbox{}
+	placeOf := map[string]string{}
 	var order []string
 	secret, mark := randomHex(32), randomHex(8)
 	for _, p := range pairs {
@@ -93,7 +96,11 @@ func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPai
 		if len(sb.Cache) == 0 {
 			continue
 		}
-		key := placeKey(sb)
+		key, ok := placeOf[sb.Name]
+		if !ok {
+			key = placeKey(ctx, sb)
+			placeOf[sb.Name] = key
+		}
 		c := configs[key]
 		if c == nil {
 			c = &cache.Config{Secret: secret, Mark: mark, Policies: map[string]cache.Policy{}}
@@ -109,7 +116,7 @@ func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPai
 	if err != nil {
 		return nil, err
 	}
-	rc := &runCache{secret: secret, byPlace: map[string]*sandbox.CacheService{}, machine: mp, log: newCacheLog()}
+	rc := &runCache{secret: secret, byPlace: map[string]*sandbox.CacheService{}, placeOf: placeOf, machine: mp, log: newCacheLog()}
 	for i, key := range order {
 		sb := places[key]
 		d, err := sandbox.Open(placeOptions(sb))
@@ -155,7 +162,7 @@ func (rc *runCache) upstream(sb config.Sandbox, t config.Task, runDir, label str
 	if rc == nil || len(sb.Cache) == 0 {
 		return nil, nil
 	}
-	svc := rc.byPlace[placeKey(sb)]
+	svc := rc.byPlace[rc.placeOf[sb.Name]]
 	if svc == nil {
 		return nil, nil
 	}
