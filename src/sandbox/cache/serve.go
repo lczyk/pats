@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/lczyk/pats/src/sandbox/proxy"
@@ -27,6 +28,14 @@ func Serve(ctx context.Context, o Options) error {
 	if o.Dir == "" {
 		return errors.New("no store directory")
 	}
+	addr := o.Listen
+	if addr == "" {
+		addr = ":8081"
+	}
+	// the cache never dials itself.
+	if ap, err := netip.ParseAddrPort(addr); err == nil && !ap.Addr().IsUnspecified() {
+		o.Config.Refuse = append(o.Config.Refuse, netip.PrefixFrom(ap.Addr(), ap.Addr().BitLen()))
+	}
 	s, err := New(o.Config, o.Dir, o.Chain, o.Log)
 	if err != nil {
 		return err
@@ -35,10 +44,6 @@ func Serve(ctx context.Context, o Options) error {
 		if err := o.Chain.Reach(ctx, 10*time.Second); err != nil {
 			return err
 		}
-	}
-	addr := o.Listen
-	if addr == "" {
-		addr = ":8081"
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
