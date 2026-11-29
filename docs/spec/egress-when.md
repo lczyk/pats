@@ -1,24 +1,15 @@
 # egress predicates
 
-status: proposed, not scheduled. builds on `egress-except.md`, and is written now so that nothing 1.3.0 ships has to be
-taken back for it. extends the policy grammar in `docs/egress.md`.
+status: implemented in part, the first step. "as built" at the end says what shipped and what is left. extends the
+policy grammar in `docs/egress.md`, on `egress-except.md`.
 
-## before this is built: is the helper file needed at all
+## decided: no helper file
 
-read this first. it is a question about the design below, not part of it.
-
-- **`predicates` / `predicates-file` may be design nobody needs.** it is a starlark file whose functions and
-  constants every `when` sees, and it was specified ahead of any config that asks for it.
-- **start from a `when` that stands alone.** a `when` written in its entry, with `req` and `re` and nothing else in
-  scope, is the smallest form of this feature. it may run to several lines (below), which already covers a list
-  written in place and logic too long for one line. build that, and add the file only when a real config has
-  something a `when` of its own cannot say: a test several entries share.
-- **what goes with it if it goes**: its load step and budget, `predicates` on the wire and in `metadata.json`, the
-  rule that a task sees its sandbox's, the load errors about undefined names, and most of what "shape and
-  validation" says about the source. the 96 KiB bound would then be about the entries alone.
-- **the cache proxy already chose this way.** `cache-proxy.md` has starlark in its entries and no helper file.
-
-nothing below has been changed for this note: where it says `predicates`, read it with the question above in mind.
+`predicates` / `predicates-file` below, a starlark file whose functions and constants every `when` would see, is
+not built, and is not planned. it was specified ahead of any config that asks for it. a `when` stands alone in its
+entry, sees `req` and `re` and nothing else, and may run to several lines, which covers a list written in place
+and logic too long for one line. the file can be added later, should a real config need a test several entries
+share. where the text below says `predicates`, it describes that file and does not apply.
 
 ## problem
 
@@ -369,3 +360,30 @@ for this change: they are inside the matcher, and nothing a policy writes or a p
 - `pats egress check` with `-H`: the entries asked, the reading, an error, the note for an entry with no `match`,
   and the same verdict the proxy gives for the same request.
 - a benchmark: a request against a policy with ten predicates, beside the same policy as globs.
+
+## as built
+
+the first step, on branch `egress-when`:
+
+- **`when` on an entry**, a mapping of `match` and `when` with or without `except`, in `allow` and `deny`, in a
+  sandbox's policy, a task's and a policy file. one expression, or a body that returns. it sees `req` (all the
+  fields of "what a predicate sees") and `re`.
+- **readings, errors and budgets** as specified: a deny takes on one reading, an allow admits on every one, a
+  failure counts the closed way for where it sits and closes its entry and not the request, 100,000 steps a call
+  and a million a request.
+- **load errors**: a `when` that does not compile, names what it is not handed, holds a `def` or a `load`, or sits
+  on a bare-host `match`.
+- **the audit and the record**: `when_error` on the line, `reason: when-error` where the failing entry refused,
+  `when_errors` in `metadata.json`, one warning a pair with the first.
+- **`pats egress check -H`**, and a failure printed before the verdict.
+- **the starlark is shared**: `src/starlib` holds `re` and the expression compiler, for `when` here, a cache
+  entry's `when` and `key` (`cache-proxy.md`), and a harness's `parse`, which keeps its own style.
+
+not yet:
+
+- **an entry with no `match`**, asked about every request seen in clear and so terminating every host but the
+  harness's ("an entry with no `match`"). a mapping still needs a `match`.
+- **an `except` item as a mapping** of `match` and `when`. items stay lines.
+- **the 96 KiB bound** on the policy, and **the 1 KiB bound** on a pattern handed to `re`.
+- **`pats egress check`** lists the failure, not each entry asked and its answer on which reading.
+- **the trace** a body that fails is reported with: its message only, cut to 200 bytes, with held keys masked.
