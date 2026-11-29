@@ -328,6 +328,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 		select {
 		case <-f.done:
 		case <-req.Context().Done():
+			line.Result, line.Reason = "cut", "client-gone"
 			return
 		}
 		if obj, err := s.store.Get(key); err == nil {

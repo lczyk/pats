@@ -163,6 +163,9 @@ func (rc *runCache) upstream(sb config.Sandbox, t config.Task, runDir, label str
 	return svc.Upstream(user, pass, rc.machine)
 }
 
+// stop ends the caches, which drains their logs, then writes each pair's
+// record: a line may reach pats after its pair has ended, so a record made
+// at the pair's end could be short.
 func (rc *runCache) stop() {
 	if rc == nil {
 		return
@@ -171,6 +174,68 @@ func (rc *runCache) stop() {
 		s.Stop()
 	}
 	rc.log.close()
+	rc.log.mu.Lock()
+	dirs := make([]string, 0, len(rc.log.runs))
+	for _, d := range rc.log.runs {
+		dirs = append(dirs, d)
+	}
+	rc.log.mu.Unlock()
+	for _, d := range dirs {
+		writeCacheRecords(d)
+	}
+}
+
+// writeCacheRecords folds a run's cache.log by pair into each pair's
+// metadata.json, as its cache record.
+func writeCacheRecords(runDir string) {
+	f, err := os.Open(filepath.Join(runDir, "cache.log"))
+	if err != nil {
+		return
+	}
+	recs := map[string]*cacheRecord{}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	prefix := filepath.Base(runDir) + "/"
+	for sc.Scan() {
+		var ln cache.Line
+		if json.Unmarshal(sc.Bytes(), &ln) != nil || !strings.HasPrefix(ln.Pair, prefix) {
+			continue
+		}
+		label := strings.TrimPrefix(ln.Pair, prefix)
+		r := recs[label]
+		if r == nil {
+			r = &cacheRecord{Results: map[string]int{}}
+			recs[label] = r
+		}
+		r.add(ln)
+	}
+	f.Close()
+	for label, r := range recs {
+		p := filepath.Join(runDir, filepath.FromSlash(label), "metadata.json")
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var m map[string]json.RawMessage
+		if json.Unmarshal(data, &m) != nil {
+			continue
+		}
+		b, _ := json.Marshal(r)
+		m["cache"] = b
+		if out, err := json.MarshalIndent(m, "", "  "); err == nil {
+			_ = os.WriteFile(p, append(out, '\n'), 0o644)
+		}
+	}
+}
+
+func (r *cacheRecord) add(ln cache.Line) {
+	r.Results[ln.Result]++
+	switch ln.Result {
+	case "hit", "shared":
+		r.Served += ln.Bytes
+	case "miss", "replaced", "bypass":
+		r.Fetched += ln.Bytes
+	}
 }
 
 // cacheLog takes every cache's log and appends each line to the cache.log of
@@ -240,36 +305,6 @@ type cacheRecord struct {
 	Results map[string]int `json:"results"`
 	Served  int64          `json:"bytes_served"`
 	Fetched int64          `json:"bytes_fetched"`
-}
-
-// readCacheRecord folds the lines of a run's cache.log that are the pair's.
-func readCacheRecord(runDir, label string) *cacheRecord {
-	f, err := os.Open(filepath.Join(runDir, "cache.log"))
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	scope := filepath.Base(runDir) + "/" + label
-	var r *cacheRecord
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	for sc.Scan() {
-		var ln cache.Line
-		if json.Unmarshal(sc.Bytes(), &ln) != nil || ln.Pair != scope {
-			continue
-		}
-		if r == nil {
-			r = &cacheRecord{Results: map[string]int{}}
-		}
-		r.Results[ln.Result]++
-		switch ln.Result {
-		case "hit", "shared":
-			r.Served += ln.Bytes
-		case "miss", "replaced", "bypass":
-			r.Fetched += ln.Bytes
-		}
-	}
-	return r
 }
 
 var _ io.Writer = (*cacheLog)(nil)
