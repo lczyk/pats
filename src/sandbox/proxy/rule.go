@@ -837,3 +837,34 @@ func (r Rule) MitmHost(host string, port uint16) bool {
 	}
 	return r.Methods != nil && !r.exempt(host, port)
 }
+
+// Covers reports whether the entry's host part covers host on port, as an
+// egress list reads it: the host normalised, a suffix taking subdomains, no
+// port meaning 80 and 443.
+func (e Entry) Covers(host string, port uint16) bool {
+	h, err := NormalizeHost(host)
+	return err == nil && e.matchesHost(h, port)
+}
+
+// Admits reports whether the entry admits a request seen in clear, as an
+// allow does: its host, its method, every reading of its path, its when and
+// its except. failed is a when that failed, which does not admit.
+func (e Entry) Admits(q Req) (admits bool, whenErr string) {
+	h, err := NormalizeHost(q.Host)
+	if err != nil || !e.matchesHost(h, q.Port) || !e.matchesMethod(q.Method) {
+		return false, ""
+	}
+	q.Host = h
+	if strings.ContainsFunc(q.Path, unicode.IsControl) || !utf8.ValidString(q.Path) {
+		return false, ""
+	}
+	if !e.URL() {
+		return true, ""
+	}
+	ask := newAsked()
+	ok := e.admitsURL(q.Path, q.RawQuery) && e.admitsWhen(q, ask)
+	if ok && e.withheld(q.Method, q.Path, q.RawQuery) != nil {
+		ok = false
+	}
+	return ok, ask.err
+}

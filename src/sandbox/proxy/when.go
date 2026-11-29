@@ -183,3 +183,9 @@ func multiDict(m map[string][]string) *starlark.Dict {
 	d.Freeze()
 	return d
 }
+
+// ReqValue is `req` for q with path as its path, for starlark of another
+// proxy's: a cache entry's key.
+func ReqValue(q Req) starlark.Value {
+	return &reqValue{p: &reqParts{r: q}, path: q.Path}
+}
