@@ -243,8 +243,6 @@ func New(o Options) (*Proxy, error) {
 		}
 	}
 	guard := &Guard{AllowPrivate: o.Policy.AllowPrivate, Refuse: o.Refuse}
-	p.Dial = Dialer(guard).DialContext
-	p.Chain = o.Chain
 	tlsConf := &tls.Config{VerifyConnection: checkStaple}
 	if o.Roots != nil {
 		pool := x509.NewCertPool()
@@ -253,31 +251,49 @@ func New(o Options) (*Proxy, error) {
 		}
 		tlsConf.RootCAs = pool
 	}
+	up := NewUpstream(guard, o.Chain, tlsConf, false)
+	p.Dial, p.Upstream, p.Chain = up.Dial, up.Transport, o.Chain
+	return p, nil
+}
+
+// Upstream is how a proxy reaches the internet: a dialer the guard holds and
+// a transport over it, both through the machine's proxy when there is one.
+type Upstream struct {
+	Dial      func(ctx context.Context, network, addr string) (net.Conn, error)
+	Transport http.RoundTripper
+}
+
+// NewUpstream builds the dial and the transport every proxy of pats uses.
+// raw leaves an answer's encoding as the origin sent it, where go's
+// transport would ask for gzip and undo it: a cache stores what was sent.
+func NewUpstream(guard *Guard, chain *Chain, tlsConf *tls.Config, raw bool) Upstream {
+	dial := Dialer(guard).DialContext
 	transport := func() *http.Transport {
 		return &http.Transport{
-			DialContext:           p.Dial,
+			DialContext:           dial,
 			TLSClientConfig:       tlsConf,
 			ForceAttemptHTTP2:     true,
 			TLSHandshakeTimeout:   30 * time.Second,
 			ResponseHeaderTimeout: 5 * time.Minute,
+			DisableCompression:    raw,
 		}
 	}
-	if o.Chain == nil {
-		p.Upstream = transport()
-		return p, nil
+	if chain == nil {
+		return Upstream{Dial: dial, Transport: transport()}
 	}
 	// plain http goes direct or to the http upstream, each over its own
 	// transport: only a connection to the upstream that was chosen skips
 	// the guard, never a direct request that happens to name its address.
 	directHTTP := transport()
 	proxiedHTTP := transport()
-	proxiedHTTP.Proxy = func(*http.Request) (*url.URL, error) { return o.Chain.HTTP, nil }
+	proxiedHTTP.Proxy = func(*http.Request) (*url.URL, error) { return chain.HTTP, nil }
 	proxiedHTTP.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialUpstream(ctx, o.Chain.HTTP)
+		return dialUpstream(ctx, chain.HTTP)
 	}
-	p.Dial = chainedDial(o.Chain, guard, p.Dial)
-	p.Upstream = chainRouter{chain: o.Chain, guard: guard, https: transport(), direct: directHTTP, proxied: proxiedHTTP}
-	return p, nil
+	https := transport()
+	cdial := chainedDial(chain, guard, dial)
+	https.DialContext = cdial
+	return Upstream{Dial: cdial, Transport: chainRouter{chain: chain, guard: guard, https: https, direct: directHTTP, proxied: proxiedHTTP}}
 }
 
 // readyTimeout bounds the start's dials to the upstream, under the 15s pats
