@@ -260,7 +260,7 @@ func TestGuardRefusesPrivate(t *testing.T) {
 func TestKey(t *testing.T) {
 	o := newOrigin(t)
 	cfg := Config{Policies: map[string]Policy{"p": {Entries: []RawEntry{
-		{Match: o.host(), Key: "if req.path.startswith(\"/skip\"):\n    return None\nreturn req.host + req.path"},
+		{Match: o.host(), Key: "if not req.path.startswith(\"/skip\"):\n    out.key(req.host + req.path)"},
 	}, AllowPrivate: true}}}
 	_, lb, purl := newCache(t, cfg)
 	c := client(purl, "", "")
@@ -283,4 +283,14 @@ func TestEntriesAtLoad(t *testing.T) {
 	}
 	_, err := RawEntry{Match: "a.test", Key: "nothere"}.Parse()
 	assert.Error(t, err, "undefined")
+}
+
+func TestKeyErrors(t *testing.T) {
+	for _, key := range []string{"out.key(1)", "out.key(\"a\")\nout.key(\"b\")", "out.key(\"\")", "fail(\"no\")"} {
+		o := newOrigin(t)
+		cfg := Config{Policies: map[string]Policy{"p": {Entries: []RawEntry{{Match: o.host(), Key: key}}, AllowPrivate: true}}}
+		_, lb, purl := newCache(t, cfg)
+		get(t, client(purl, "", ""), o.URL+"/x", nil)
+		assert.EqualArrays(t, results(lb.lines(t)), []string{"bypass/key-error"}, key)
+	}
 }

@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"strings"
 
-	"go.starlark.net/starlark"
 	"gopkg.in/yaml.v3"
 
 	"github.com/lczyk/pats/src/sandbox/proxy"
@@ -150,10 +149,8 @@ func (r *RawEntry) UnmarshalJSON(data []byte) error {
 type Entry struct {
 	Raw RawEntry
 	e   proxy.Entry
-	key *starlib.Expr
+	key *starlib.Script
 }
-
-var keyHanded = starlark.StringDict{"re": starlib.Re}
 
 // Parse checks a cache entry. it is read as an egress allow is, which for a
 // cache is the closed way: an entry covers a request only when every reading
@@ -172,7 +169,7 @@ func (r RawEntry) Parse() (Entry, error) {
 	}
 	out := Entry{Raw: r, e: e}
 	if r.Key != "" {
-		if out.key, err = starlib.CompileExpr("key", "req", r.Key, keyHanded); err != nil {
+		if out.key, err = starlib.CompileScript("key", r.Key, "req", "re", "out"); err != nil {
 			return Entry{}, fmt.Errorf("key: %w", err)
 		}
 	}
