@@ -451,7 +451,8 @@ func initContainer(ctx context.Context, sb config.Sandbox, clis []string, pins m
 		}
 		e.Image = im
 	}
-	if sb.Egress.Set {
+	// a cache runs from the proxy's image too (docs/spec/cache-proxy.md).
+	if sb.Egress.Set || len(sb.Cache) > 0 {
 		ref, warn := sandbox.ProxyImage(sb.Egress.Image)
 		if warn != "" {
 			lg.warn("%s", warn)
@@ -805,5 +806,5 @@ func cliPins(cfg *config.Config, name string) map[string]string {
 // docker's and podman's sidecar, lxd's proxy instance. bwrap and host run
 // theirs on this machine.
 func pinsProxy(sb config.Sandbox) bool {
-	return sb.Egress.Set && (sb.IsContainer() || sb.Driver == sandbox.LXDDriver)
+	return (sb.Egress.Set || len(sb.Cache) > 0) && (sb.IsContainer() || sb.Driver == sandbox.LXDDriver)
 }

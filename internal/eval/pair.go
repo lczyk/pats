@@ -125,6 +125,12 @@ func runPair(
 	if t.Sudo != nil {
 		h.spec.Sudo = *t.Sudo
 	}
+	// the place's cache, scoped to this pair: in the machine's proxy's place.
+	if up, err := opts.caches.upstream(sb, t, runDir, job.label); err != nil {
+		return err
+	} else if up != nil {
+		h.spec.Upstream = up
+	}
 	if len(job.agentEnv) > 0 {
 		if h.spec.Env == nil {
 			h.spec.Env = map[string]string{}
@@ -413,6 +419,7 @@ func runPair(
 		ExitCode: r.code, DurationS: round2(r.dur), Status: status, Error: errStr, BudgetKind: budgetKind, Synced: &synced,
 		PatsVersion:  version.Info.Version,
 		DeniedEgress: ea.Denied, BlockedEgress: ea.Blocked, FailedEgress: ea.Failed, KeyMisuse: ea.KeyMisuse, WhenErrors: ea.WhenErrors,
+		Cache:      readCacheRecord(runDir, job.label),
 		Summary:    summarize(hd, filepath.Join(outDir, "stdout.log")),
 		Components: sb.Components,
 		Placed:     sb.Placed,

@@ -367,6 +367,11 @@ func (l *lxd) Run(ctx context.Context, spec Spec, stdout, stderr io.Writer) (int
 // on a lost link in one call is tried again from nothing, once all it made is
 // confirmed gone (docs/spec/lxd-retry.md).
 func (l *lxd) Start(ctx context.Context, spec Spec) (Session, error) {
+	if spec.Upstream != nil {
+		ll := *l
+		ll.o.Machine = spec.Upstream
+		l = &ll
+	}
 	if err := l.prepareServer(ctx); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrLaunch, err)
 	}

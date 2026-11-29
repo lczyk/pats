@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lczyk/pats/src/sandbox"
+	"github.com/lczyk/pats/src/sandbox/cache"
 	"github.com/lczyk/pats/src/sandbox/proxy"
 )
 
@@ -202,6 +203,7 @@ func (c *Config) validateSandboxes(add func(string, ...any)) {
 			}
 		}
 		validateEgress(add, s)
+		validateCache(add, s)
 		validateNested(add, s)
 		for _, k := range sortedKeys(s.Env) {
 			switch {
@@ -334,6 +336,9 @@ func (c *Config) validateTaskEgress(add func(string, ...any)) {
 	tasks := map[string]Task{}
 	for _, t := range c.Tasks {
 		tasks[t.Name] = t
+		if _, err := cache.ParseList(t.Cache); err != nil {
+			add("task %q: %v", t.Name, err)
+		}
 		if !t.Egress.Set {
 			continue
 		}
@@ -359,6 +364,11 @@ func (c *Config) validateTaskEgress(add func(string, ...any)) {
 		if t.Sudo != nil && *t.Sudo {
 			if sbID, err := c.ResolveSandbox(agents[p.Agent]); err == nil && sandboxes[sbID].Driver != "lxd" {
 				add("task %q sets sudo, but agent %q runs it in sandbox %q (driver %q); sudo is lxd-only for now", p.Task, p.Agent, sbID, sandboxes[sbID].Driver)
+			}
+		}
+		if len(t.Cache) > 0 {
+			if sbID, err := c.ResolveSandbox(agents[p.Agent]); err == nil && len(sandboxes[sbID].Cache) == 0 {
+				add("task %q sets cache, but agent %q runs it in sandbox %q, which has none -- give the sandbox a cache list", p.Task, p.Agent, sbID)
 			}
 		}
 		if !t.Egress.Set {
@@ -750,5 +760,28 @@ func (c *Config) validateKeyProxy(add func(string, ...any)) {
 				stepEnv(fmt.Sprintf("scorer %q", sc.Name), sc.StepEnv)
 			}
 		}
+	}
+}
+
+// validateCache checks a sandbox's cache list. the drivers a cache runs under
+// are this step's: a container engine and lxd.
+func validateCache(add func(string, ...any), s Sandbox) {
+	if s.Cache == nil {
+		return
+	}
+	if len(s.Cache) == 0 {
+		add("sandbox %q: cache: an empty list caches nothing -- name the hosts, or leave the key out", s.Name)
+		return
+	}
+	if _, err := cache.ParseList(s.Cache); err != nil {
+		add("sandbox %q: %v", s.Name, err)
+	}
+	switch s.Driver {
+	case "", "docker", "podman", "lxd":
+	default:
+		add("sandbox %q: cache: driver %q runs no cache yet (docker, podman and lxd do)", s.Name, s.Driver)
+	}
+	if s.Egress.None {
+		add("sandbox %q: cache with egress: none -- a sandbox with no network reaches no cache", s.Name)
 	}
 }
