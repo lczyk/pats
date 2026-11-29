@@ -272,17 +272,17 @@ func TestDecideTrace(t *testing.T) {
 	r := rawRule(t, false,
 		[]RawEntry{but("github.com/canonical/**", "/canonical/answers**"), {Match: "github.com/canonical/answers/open"}},
 		[]RawEntry{but("github.com/*/answers**", "/*/answers/open"), but("github.com/**", "/canonical/**")})
-	v, left := r.DecideTrace("github.com", 443, "GET", "/canonical/answers/open", "")
+	v, left := r.DecideTrace(Req{Host: "github.com", Port: 443, Method: "GET", Path: "/canonical/answers/open"})
 	assert.Equal(t, v, Verdict{Allowed: true, Rule: "github.com/canonical/answers/open"})
 	assert.EqualArrays(t, left, []Left{
 		{Deny: true, Entry: "github.com/*/answers**", Item: "/*/answers/open"},
 		{Deny: true, Entry: "github.com/**", Item: "/canonical/**"},
 		{Entry: "github.com/canonical/**", Item: "/canonical/answers**"},
 	})
-	v, left = r.DecideTrace("github.com", 443, "GET", "/canonical/chisel", "")
+	v, left = r.DecideTrace(Req{Host: "github.com", Port: 443, Method: "GET", Path: "/canonical/chisel"})
 	assert.Equal(t, v.Allowed, true)
 	assert.Len(t, left, 1)
-	_, left = r.DecideTrace("github.com", 443, "GET", "/other", "")
+	_, left = r.DecideTrace(Req{Host: "github.com", Port: 443, Method: "GET", Path: "/other"})
 	assert.Len(t, left, 0)
 }
 
@@ -334,7 +334,7 @@ func TestRawEntryDecode(t *testing.T) {
 	}
 
 	for src, wantErr := range map[string]string{
-		"deny: [{match: 'a.test/**'}]":                                   "needs an except -- with none, write it as a line",
+		"deny: [{match: 'a.test/**'}]":                                   "needs an except or a when -- with neither, write it as a line",
 		"deny: [{match: 'a.test/**', except: }]":                         "want a list of one or more url parts",
 		"deny: [{match: 'a.test/**', except: []}]":                       "want a list of one or more url parts",
 		"deny: [{match: 'a.test/**', except: /x}]":                       "want a list of one or more url parts",
@@ -344,7 +344,10 @@ func TestRawEntryDecode(t *testing.T) {
 		"deny: [{except: [/x]}]":                                         "needs a match",
 		"deny: [{match: , except: [/x]}]":                                "match: want an entry",
 		"deny: [{match: [a], except: [/x]}]":                             "match: want an entry",
-		"deny: [{match: 'a.test/**', except: [/x], when: 'True'}]":       `unknown field "when"`,
+		"deny: [{match: 'a.test/**', when: }]":                           "when: want starlark",
+		"deny: [{match: 'a.test/**', when: '  '}]":                       "when: want starlark",
+		"deny: [{match: 'a.test/**', when: [a]}]":                        "when: want starlark",
+		"deny: [{match: 'a.test/**', when: 'True', when: 'False'}]":      "when is written twice",
 		"deny: [{match: 'a.test/**', except: [/x], name: n}]":            `unknown field "name"`,
 		"deny: [[a.test]]":                                               "an entry is a line, or a mapping",
 		"deny: [{match: 'a.test/**', match: 'b.test/**', except: [/x]}]": "match is written twice",
@@ -353,13 +356,14 @@ func TestRawEntryDecode(t *testing.T) {
 	}
 
 	for src, wantErr := range map[string]string{
-		`{"deny":[{"match":"a.test/**"}]}`:                                 "needs a match and an except",
-		`{"deny":[{"match":"a.test/**","except":[]}]}`:                     "needs a match and an except",
-		`{"deny":[{"except":["/x"]}]}`:                                     "needs a match and an except",
-		`{"deny":[{"match":"a.test/**","except":["/x"],"when":1}]}`:        "unknown field",
+		`{"deny":[{"match":"a.test/**"}]}`:                                 "needs an except or a when",
+		`{"deny":[{"match":"a.test/**","except":[]}]}`:                     "want a list of one or more url parts",
+		`{"deny":[{"except":["/x"]}]}`:                                     "needs a match",
+		`{"deny":[{"match":"a.test/**","except":["/x"],"when":1}]}`:        "an entry is a line, or a mapping",
+		`{"deny":[{"match":"a.test/**","when":" "}]}`:                      "when: want starlark",
 		`{"deny":[{"match":"a.test/**","except":["/x"],"except":["/y"]}]}`: "except is written twice",
 		`{"deny":[{"Match":"a.test/**","except":["/x"]}]}`:                 `unknown field "Match"`,
-		`{"deny":[{"match":"a.test/**","except":[""]}]}`:                   "needs a match and an except",
+		`{"deny":[{"match":"a.test/**","except":[""]}]}`:                   "no empty except item",
 		`{"deny":[{"match":"a.test/**","except":"/x"}]}`:                   "an entry is a line, or a mapping",
 		`{"deny":[{"match":"a.test/**","except":[1]}]}`:                    "an entry is a line, or a mapping",
 		`{"deny":[["a.test"]]}`:                                            "an entry is a line, or a mapping",
@@ -404,7 +408,7 @@ func TestPolicyEntriesRoundTrip(t *testing.T) {
 	}
 
 	// a policy file refuses what it does not know inside an entry too.
-	_, err = ParsePolicy([]byte("deny:\n  - match: 'a.test/**'\n    except: [/x]\n    when: 'True'\n"))
-	assert.Error(t, err, `unknown field "when"`)
+	_, err = ParsePolicy([]byte("deny:\n  - match: 'a.test/**'\n    except: [/x]\n    name: n\n"))
+	assert.Error(t, err, `unknown field "name"`)
 	assert.That(t, !strings.Contains(string(y), "except: []"))
 }
