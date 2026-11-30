@@ -38,7 +38,8 @@ type lxdSession struct {
 	try        int    // the start's try this session was made by, from 1
 	egress     *lxdEgress
 	uid        string
-	initGroups bool // the image has a setpriv that starts the agent with its groups
+	gid        string // "": the uid's number
+	initGroups bool   // the image has a setpriv that starts the agent with its groups
 	nested     *NestedResult
 	once       sync.Once
 	closeErr   error
@@ -414,8 +415,12 @@ func (s *lxdSession) execArgs(cmd Cmd, stdin io.Reader, tag string) ([]string, i
 	if dir == "" {
 		dir = WorkMount
 	}
+	group := user
+	if user != "0" && s.gid != "" {
+		group = s.gid
+	}
 	args := []string{"exec", s.inst(), "--project", lxdProject, "--force-noninteractive",
-		"--user", user, "--group", user, "--cwd", dir}
+		"--user", user, "--group", group, "--cwd", dir}
 	// the egress env reaches every step, root ones included: prepare runs
 	// under the sandbox's policy too.
 	env := mergeEnv(s.env, nil)

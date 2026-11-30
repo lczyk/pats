@@ -33,6 +33,9 @@ type CacheStart struct {
 	// CACert and CAKey are the cache's CA, pem, for the hosts a url entry
 	// terminates; "" for none. they travel by env, never a command line.
 	CACert, CAKey string
+	// Dir is the store that outlives the run (--cache-dir), a path on this
+	// machine: bound in, as the user. "": a store of the run's own.
+	Dir string
 }
 
 // CacheService is a running cache: where the sandboxes of its place reach
@@ -103,9 +106,13 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 		return nil, fmt.Errorf("cache: %s maps uids (rootless or userns-remap), which the cache's store does not take yet", c.driver)
 	}
 	name := namePrefix + "cache-" + cs.ID
-	store, err := c.p.mkTemp(namePrefix + "cache-")
-	if err != nil {
-		return nil, err
+	store, own := cs.Dir, false
+	if store == "" {
+		var err error
+		if store, err = c.p.mkTemp(namePrefix + "cache-"); err != nil {
+			return nil, err
+		}
+		own = true
 	}
 	img := cs.Image
 	if img == "" {
@@ -123,12 +130,15 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 		if logs != nil {
 			logs.stop(c.p.clock, c.p.t.followerGrace)
 		}
-		RemoveTemp(store)
+		if own {
+			RemoveTemp(store)
+		}
 		if roots != "" {
 			_ = RemoveTemp(roots)
 		}
 	}
-	args := []string{"run", "-d", "--rm", "--name", name, "--network", c.defaultNetwork(),
+	// no --rm: a cache that exits at start keeps its log for the error.
+	args := []string{"run", "-d", "--name", name, "--network", c.defaultNetwork(),
 		"--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
 		"--entrypoint", "/pats", "--cap-drop", "ALL", "-v", store + ":/store"}
 	args = append(args, c.p.runLabels()...)
@@ -214,6 +224,19 @@ const lxdCacheRoots = "/var/lib/pats-cache-roots.pem"
 // image's unprivileged user. an open sandbox's bridge acl cuts its address
 // out of what it rejects, as it does a machine upstream's.
 func (l *lxd) StartCache(ctx context.Context, cs CacheStart) (*CacheService, error) {
+	// before anything is made on the server: a refusal leaves it as it was.
+	storeDir := lxdCacheStore
+	if cs.Dir != "" {
+		// a disk device of this machine's path: only a server on this
+		// machine sees it, and a mount that copies could not hold a store
+		// two processes write.
+		if local, err := l.localServer(ctx); err != nil {
+			return nil, err
+		} else if !local {
+			return nil, fmt.Errorf("cache: --cache-dir needs the lxd server on this machine; remote %q cannot reach %s", l.o.Remote, cs.Dir)
+		}
+		storeDir = "/store"
+	}
 	if err := l.prepareServer(ctx); err != nil {
 		return nil, err
 	}
@@ -260,6 +283,15 @@ func (l *lxd) StartCache(ctx context.Context, cs CacheStart) (*CacheService, err
 		stop()
 		return nil, fmt.Errorf("cache: %w", err)
 	}
+	if cs.Dir != "" {
+		// shifted, so a file has the same owner's number inside as out, and
+		// the cache runs as the user's: what it writes is the user's.
+		if _, err := l.lxc(ctx, "config", "device", "add", p.inst(), "store", "disk", "--project", lxdProject,
+			"source="+cs.Dir, "path=/store", "shift=true"); err != nil {
+			stop()
+			return nil, fmt.Errorf("cache: bind %s (shift=true): %w", cs.Dir, err)
+		}
+	}
 	if _, err := l.lxc(ctx, "start", p.inst(), "--project", lxdProject); err != nil {
 		stop()
 		return nil, fmt.Errorf("cache: %w", err)
@@ -270,6 +302,9 @@ func (l *lxd) StartCache(ctx context.Context, cs CacheStart) (*CacheService, err
 	}
 	var out bytes.Buffer
 	script := "install -d -m 0700 -o " + lxdProxyUser + " " + lxdCacheStore + " && ip -4 -o addr show dev uplink0"
+	if cs.Dir != "" {
+		script = "ip -4 -o addr show dev uplink0"
+	}
 	if code, err := p.exec(ctx, Cmd{Argv: []string{"sh", "-c", script}, Root: true, Dir: "/"}, &out, &out); err != nil || code != 0 {
 		stop()
 		return nil, fmt.Errorf("cache: set up its instance: %v %s", err, strings.TrimSpace(out.String()))
@@ -288,6 +323,9 @@ func (l *lxd) StartCache(ctx context.Context, cs CacheStart) (*CacheService, err
 		stop()
 		return nil, fmt.Errorf("cache: proxy user: %w", err)
 	}
+	if cs.Dir != "" {
+		p.uid, p.gid = strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())
+	}
 	pool, err := parsePool(l.o.EgressPool)
 	if err != nil {
 		stop()
@@ -298,7 +336,7 @@ func (l *lxd) StartCache(ctx context.Context, cs CacheStart) (*CacheService, err
 		"PATS_CACHE_CA_CERT": cs.CACert,
 		"PATS_CACHE_CA_KEY":  cs.CAKey,
 		"PATS_CACHE_LISTEN":  net.JoinHostPort(ip.String(), cachePort),
-		"PATS_CACHE_STORE":   lxdCacheStore,
+		"PATS_CACHE_STORE":   storeDir,
 		"PATS_CACHE_REFUSE":  pool.String(),
 	})
 	if t := l.o.Machine.trust(); len(t) > 0 {
@@ -353,4 +391,27 @@ func uplinkAddr(out string) netip.Addr {
 		}
 	}
 	return netip.Addr{}
+}
+
+// localServer says whether the lxd server is this machine's own: the cli's
+// remote for it is a unix socket.
+func (l *lxd) localServer(ctx context.Context) (bool, error) {
+	remote := l.o.Remote
+	if remote == "" {
+		var err error
+		if remote, err = l.defaultRemote(ctx); err != nil {
+			return false, err
+		}
+	}
+	out, err := l.lxcIdem(ctx, "remote", "list", "--format", "csv")
+	if err != nil {
+		return false, err
+	}
+	for _, ln := range strings.Split(out, "\n") {
+		f := strings.Split(ln, ",")
+		if len(f) > 1 && strings.TrimSuffix(strings.TrimSpace(f[0]), " (current)") == remote {
+			return strings.HasPrefix(f[1], "unix:"), nil
+		}
+	}
+	return false, fmt.Errorf("lxd remote %q is not listed", remote)
 }
