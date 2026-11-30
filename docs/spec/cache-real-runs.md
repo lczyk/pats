@@ -1,7 +1,36 @@
 # the cache under real runs
 
-status: built in part. the four changes under "built" are in the tree, each with its tests. what is under "proposed"
-is not built, and is here to be decided. extends `cache-proxy.md`, whose steps 1 to 4 this follows.
+status: decided. the first three changes under "built" are in the tree. `store`, tls termination and `when` were
+built and then taken out ("decided", next). what is under "proposed" is not built. extends `cache-proxy.md`, whose
+steps 1 to 4 this follows.
+
+## decided: plain http and the directory stay, the rest goes
+
+the cache keeps what a third suite showed to carry the gain: a listed host's plain http (step 1) and the directory
+kept across runs (step 3), with the fixes below. tls termination and url entries (step 2), `when` (step 4) and
+`store` are taken out of the tree. they are in the history, on the commits before
+`refactor(cache): no store on an entry`.
+
+- **the third suite** is mason's (`canonical/mason`, `tests/skills`): agents that write chisel slices, each
+  fetching apt indexes and debs from the archive over plain http, with `deb-list` and `chisel cut`.
+- **its history, replayed.** 65 past runs, 1419 pairs, every request in their egress logs put through the cache's
+  rules offline. 118.5 GB came from hosts a `cache:` list of bare hosts covers, 92.5 GB of it apt indexes. a cache
+  for the run would have kept 74% of those bytes from being fetched again (80% in runs of more than twenty pairs,
+  39% in runs of two to five), and a kept directory 94%. in wall time that is about 10% of a pair (the median pair
+  9%, one in ten 25% or more).
+- **three runs of it**, nine pairs each: 449 MB from the archive with no cache, 183 MB with a new directory, 5 MB
+  with the directory again. the pairs' time on archive requests went from 349s to 16s, of 1841s of pair time, and
+  the time the model took did not move. the whole of the pair time fell to 926s in the third run, which one run
+  of each cannot pin on the cache alone.
+- **the other two suites** (below) used what was taken out. it worked, and it saved bytes: none from npm on a
+  later run, 30 MB of 319 MB for the nine tools. it saved no time in either, and it is where the machinery is: a
+  CA and its delivery, a tls server in the cache, three scripts on an entry, and both faults that only a real run
+  found (1 and 2 below) sat in or beside it.
+- **what this gives up**: https origins (npm, pypi, crates, github), which a config can no longer list.
+- **what of "proposed" still stands**: 3 (only a full disk stops the storing), 5 (a reason for a silent origin)
+  and 7 (a credential in another header). 1, 2, 4 and 6 are about https or http/2 and fall with termination.
+
+the rest of this document is as it was written before that decision.
 
 ## how it was tried
 
@@ -84,6 +113,8 @@ store. it does not carry the request's url, and a machine proxy's url in it is r
 (`proxy.Redact`). the line's own `url` already holds the whole url, a signed query included, as before.
 
 ### `store` on an entry
+
+built, and then taken out (see "decided").
 
 `cache-proxy.md` kept this for later: the third question after which requests (`match`, `when`) and as what
 (`key`), may this answer be kept.
@@ -228,6 +259,8 @@ found by review, not by a run, and older than this change.
 - **`private` and `max-age` are not read**, but for (1) above if it is taken.
 
 ## entries that worked
+
+of these only the apt row is a config the cache still takes: the others need termination.
 
 from the tools suite. "checked" is whether a later run's check got a `304`.
 

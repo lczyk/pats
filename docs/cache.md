@@ -15,44 +15,18 @@ sandbox:
       cache:                       # what may be kept for this sandbox's pairs
         - archive.ubuntu.com       # a host: its plain http
         - .ubuntu.com              # a suffix
-        - 'github.com/*/*/releases/download/**'  # a url entry: this host's https is terminated
         - match: ports.ubuntu.com
           key: out.key(req.host + req.path)  # name the object yourself: a starlark script
 ```
 
 - **entries** are hosts, as an egress `allow` writes them: a host, a `.suffix`, an optional port (without one, 80
-  and 443). a mapping takes `match`, `except`, `when`, `key` and `store`.
-- **a url entry** (one with a path) has the cache terminate its host's tls: it presents a leaf from its own CA, minted
-  per run, sees each request and keeps what it may. a bare host entry on a host a url entry terminates covers its
-  https too. an `except` needs a url entry. a host no url entry names keeps its https a tunnel.
-- **the cache's CA** reaches every sandbox behind the cache and a pair's own egress proxy, appended to the trust a
-  machine proxy's CA takes. a pair's own CA stays beside it, so a pair that terminates a host and a cache that
-  terminates it too both verify. a tool that pins certificates fails on a terminated host: keep its hosts bare.
-- **`when`** narrows a url entry by what else the request holds, as an egress `when` does: a starlark script
-  handed `req`, `re` and `out`, that calls `out.match(<bool>)` once. false is "not this one", and the next entry is
-  asked. a script that fails (an error, no call, two calls, no bool) ends the walk: the request passes by, with
-  `reason: when-error`. every `when` and `key` asked about one request spends from one step budget.
-
-  ```yaml
-  - match: 'github.com/*/*/releases/download/**'
-    when: out.match(not req.path.endswith(".sig"))
-  ```
+  and 443). a mapping takes `match` and `key`.
+- **plain http only.** the cache reads a listed host's plain http and keeps what it may. https is a tunnel it
+  copies and does not read, so an entry has no path: one that writes a path is a load error. the cache terminated
+  tls for a while and no longer does (`docs/spec/cache-real-runs.md` says why).
 - **`key`** names the object a request is: a starlark script, one line or many, handed `req`, `re` and `out` as an
   egress `when` is, that calls `out.key(<name>)`. one that names nothing passes the request on to the next entry.
   without a `key` the key is the url.
-- **`store`** says whether an answer is kept, over the fixed rules below: a starlark script handed `req`, `resp`
-  (`resp.status`, `resp.headers`), `re` and `out`, asked once a whole `200`'s head is in, that calls
-  `out.store(<bool>)`. `True` keeps an answer a `Set-Cookie`, a `no-store` or a `Vary` would keep out, `False` keeps
-  out one the rules would keep (`reason: store`), and a script that says nothing leaves the rules as they are. one
-  that fails keeps nothing (`reason: store-error`). a kept answer's `Set-Cookie` goes to its first asker and is not
-  stored. an answer kept past a `Vary` needs a `key` that names what it varies on:
-
-  ```yaml
-  # npm: a cdn's cookie on every answer, and an index that varies on Accept
-  - match: 'registry.npmjs.org/**'
-    key: out.key(req.host + req.path + " " + req.headers.get("accept", ("",))[0])
-    store: out.store(True)
-  ```
 - **a task** may set `cache:` too: its entries go before its sandbox's, for its pairs. a task with a cache on a
   sandbox with none is a load error.
 - **drivers**: docker, podman and lxd. bwrap and the host driver are load errors for now.
@@ -62,10 +36,10 @@ sandbox:
 ## what is kept
 
 a `GET` with no body and no `Authorization`, `Cookie`, `Origin` or user in the url, answered by a whole `200` with no
-`Set-Cookie`, no `Cache-Control: no-store` and no `Vary` beyond `Accept-Encoding`. `private` and `max-age` are not
+`Set-Cookie`, no `Cache-Control: no-store` and no `Vary` beyond `Accept-Encoding` and the fields below. `private` and `max-age` are not
 read: an object fetched in a run stays as it is until the run ends, so every pair sees one snapshot. a `HEAD`, one
 range and a conditional request are answered from a kept object. what an entry does not cover passes through as
-with no cache. https on a host no url entry names is a tunnel, as it is not decrypted. a `Vary` on `Authorization`,
+with no cache. https is a tunnel, as it is not decrypted. a `Vary` on `Authorization`,
 `Cookie` or `Origin` is moot, since a request carrying one is never served from the store.
 
 ## across runs
