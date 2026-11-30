@@ -63,17 +63,30 @@ func TestWhenFailureEndsTheWalk(t *testing.T) {
 	}
 }
 
-// the step budget is the request's, across every entry asked about it.
+// the step budget is the request's, across every entry asked about it: one
+// script fits its call's share, forty do not.
 func TestWhenBudgetIsTheRequests(t *testing.T) {
 	o := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "x") }))
 	defer o.Close()
 	host := strings.TrimPrefix(o.URL, "http://")
-	spin := "n = 0\nfor i in range(30000):\n    n += 1\nout.match(False)"
-	var es []RawEntry
-	for range 40 {
-		es = append(es, RawEntry{Match: host + "/**", When: spin})
+	spin := "n = 0\nfor i in range(6000):\n    n += 1\n"
+	when := RawEntry{Match: host + "/**", When: spin + "out.match(False)"}
+	key := RawEntry{Match: host + "/**", Key: spin} // names nothing: the next entry
+	last := RawEntry{Match: host + "/**"}
+
+	for _, e := range []RawEntry{when, key} {
+		lb, c := whenCache(t, host, []RawEntry{e, last})
+		get(t, c, o.URL+"/f", nil)
+		assert.EqualArrays(t, results(lb.lines(t)), []string{"miss"})
 	}
-	lb, c := whenCache(t, host, es)
-	get(t, c, o.URL+"/f", nil)
-	assert.EqualArrays(t, results(lb.lines(t)), []string{"bypass/when-error"})
+
+	for name, e := range map[string]RawEntry{"when": when, "key": key} {
+		var es []RawEntry
+		for range 40 {
+			es = append(es, e)
+		}
+		lb, c := whenCache(t, host, append(es, last))
+		get(t, c, o.URL+"/f", nil)
+		assert.EqualArrays(t, results(lb.lines(t)), []string{"bypass/" + name + "-error"}, name)
+	}
 }
