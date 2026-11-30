@@ -93,6 +93,8 @@ type Server struct {
 
 	mu       sync.Mutex
 	inflight map[string]*fetch
+	sessions map[*http.Server]struct{} // terminated connections being served
+	closing  bool
 	full     bool // the disk filled: nothing more is stored
 }
 
@@ -893,7 +895,48 @@ func (s *Server) terminate(w http.ResponseWriter, req *http.Request, sc *scope, 
 		}
 		inner.Host = inner.URL.Host
 		s.serve(w, inner, sc, label, "https")
-	}))
+	}), s.track)
+}
+
+// track keeps a terminated connection's server, for Shutdown to drain. none
+// is taken once Shutdown began.
+func (s *Server) track(srv *http.Server) (bool, func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return false, nil
+	}
+	if s.sessions == nil {
+		s.sessions = map[*http.Server]struct{}{}
+	}
+	s.sessions[srv] = struct{}{}
+	return true, func() {
+		s.mu.Lock()
+		delete(s.sessions, srv)
+		s.mu.Unlock()
+	}
+}
+
+// Shutdown drains the terminated connections, which the outer server let go
+// of at their hijack: idle ones close, and requests in flight finish, until
+// ctx ends.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	s.closing = true
+	srvs := make([]*http.Server, 0, len(s.sessions))
+	for srv := range s.sessions {
+		srvs = append(srvs, srv)
+	}
+	s.mu.Unlock()
+	errs := make(chan error, len(srvs))
+	for _, srv := range srvs {
+		go func() { errs <- srv.Shutdown(ctx) }()
+	}
+	var err error
+	for range srvs {
+		err = errors.Join(err, <-errs)
+	}
+	return err
 }
 
 // pipe copies a connection the cache does not read to target and back.

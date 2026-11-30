@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -168,4 +169,48 @@ func TestHalfClosedShortClientIsPiped(t *testing.T) {
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	b, _ := io.ReadAll(c)
 	assert.That(t, strings.HasSuffix(string(b), "got x"), "got %q", b)
+}
+
+// a terminated connection was hijacked from the outer server: Shutdown waits
+// out its request in flight, which ends whole and logged.
+func TestShutdownDrainsTerminated(t *testing.T) {
+	started := make(chan struct{})
+	o := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "first,")
+		w.(http.Flusher).Flush()
+		close(started)
+		time.Sleep(300 * time.Millisecond)
+		io.WriteString(w, "second")
+	}))
+	defer o.Close()
+	host := strings.TrimPrefix(o.URL, "https://")
+	originPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: o.Certificate().Raw}))
+	caCert, caKey, pool := testCA(t)
+	cfg := Config{Mark: "run1", CACert: caCert, CAKey: caKey, Roots: originPEM,
+		Policies: map[string]Policy{"p": {Entries: []RawEntry{{Match: host + "/**"}}, AllowPrivate: true}}}
+	var lb logBuf
+	s, err := New(cfg, t.TempDir(), nil, &lb)
+	require.NoError(t, err)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	pu, _ := url.Parse(srv.URL)
+	c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu), TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "127.0.0.1"}}}
+
+	body := make(chan string, 1)
+	go func() {
+		resp, err := c.Get(o.URL + "/f")
+		if err != nil {
+			body <- err.Error()
+			return
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		body <- string(b)
+	}()
+	<-started
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, s.Shutdown(ctx))
+	assert.EqualArrays(t, results(lb.lines(t)), []string{"miss"})
+	assert.Equal(t, <-body, "first,second")
 }
