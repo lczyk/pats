@@ -528,7 +528,8 @@ docker: ~/pats-cache`. a dry run prints the same plan.
 
 - **`cache.log`** in the run dir: one json line per request an entry covered. `ts`, `pair` (the scope's label),
   `method`, `url`, `key`, `result`, `status`, `bytes`, `ms`, and where they apply `reason`, `stored` (when the object
-  was) and `fetch_ms` (below). `result` is one of:
+  was), `fetch_ms` (below) and `error` (what a failed fetch's origin, or the store at the write that stopped the
+  storing, said, cut to 200 bytes). `result` is one of:
   - `hit`: served from the store.
   - `miss`: fetched and stored.
   - `shared`: served from another request's fetch.
@@ -536,7 +537,7 @@ docker: ~/pats-cache`. a dry run prints the same plan.
   - `replaced`: an earlier run's object, fetched again.
   - `bypass`: covered and not stored, with a `reason`. each is named where its rule is: `credentials`, `body`,
     `status`, `incomplete`, `set-cookie`, `no-store`, `vary`, `head`, `range`, `precondition`, `when-error`,
-    `key-error`, `disk-full`.
+    `key-error`, `store`, `store-error`, `disk-full`.
   - `failed`: the origin gave no answer to pass on. the `reason` is the egress audit's for the same trouble (`dial`,
     `upstream: <status>` behind a machine proxy, a tls failure), there is no `status`, and `ms` is how long it took
     to fail.
@@ -661,6 +662,12 @@ the grammar above, and a config that writes one is refused.
   fixed rules refuse or refuses what they keep. it is for an artefact served with a credential or a `Set-Cookie` that
   every pair may still share. under a held key (`key-proxy.md`) the header is a placeholder that differs per pair, so
   such an entry keys it out.
+
+  as built, in part: `store` is in the grammar, handed `req`, `resp`, `re` and `out`, and `out.store(True)` keeps a
+  whole `200` past a `Set-Cookie`, a `no-store` or a `Vary` (never past a status, a trailer or a body cut short),
+  `out.store(False)` refuses (`store`), no call leaves the fixed rules, a failure keeps nothing (`store-error`). the
+  `Set-Cookie` is not stored. a `304` at a check is asked about the same way. it shares the request's step budget.
+  not built: a request with a credential still passes by before any fetch, so `store` is never asked about one.
 - **objects that are never checked.** a `key` marking, by a call on `out`, what a url names for good (a pool deb,
   a blob addressed by its hash), so that an earlier run's copy is served with no request to its origin: no check to
   pay for, and a run that works with the origin down. it was in this proposal and came out, since it is a key in

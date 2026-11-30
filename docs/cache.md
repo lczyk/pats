@@ -21,7 +21,7 @@ sandbox:
 ```
 
 - **entries** are hosts, as an egress `allow` writes them: a host, a `.suffix`, an optional port (without one, 80
-  and 443). a mapping takes `match`, `except`, `when` and `key`.
+  and 443). a mapping takes `match`, `except`, `when`, `key` and `store`.
 - **a url entry** (one with a path) has the cache terminate its host's tls: it presents a leaf from its own CA, minted
   per run, sees each request and keeps what it may. a bare host entry on a host a url entry terminates covers its
   https too. an `except` needs a url entry. a host no url entry names keeps its https a tunnel.
@@ -40,6 +40,19 @@ sandbox:
 - **`key`** names the object a request is: a starlark script, one line or many, handed `req`, `re` and `out` as an
   egress `when` is, that calls `out.key(<name>)`. one that names nothing passes the request on to the next entry.
   without a `key` the key is the url.
+- **`store`** says whether an answer is kept, over the fixed rules below: a starlark script handed `req`, `resp`
+  (`resp.status`, `resp.headers`), `re` and `out`, asked once a whole `200`'s head is in, that calls
+  `out.store(<bool>)`. `True` keeps an answer a `Set-Cookie`, a `no-store` or a `Vary` would keep out, `False` keeps
+  out one the rules would keep (`reason: store`), and a script that says nothing leaves the rules as they are. one
+  that fails keeps nothing (`reason: store-error`). a kept answer's `Set-Cookie` goes to its first asker and is not
+  stored. an answer kept past a `Vary` needs a `key` that names what it varies on:
+
+  ```yaml
+  # npm: a cdn's cookie on every answer, and an index that varies on Accept
+  - match: 'registry.npmjs.org/**'
+    key: out.key(req.host + req.path + " " + req.headers.get("accept", ("",))[0])
+    store: out.store(True)
+  ```
 - **a task** may set `cache:` too: its entries go before its sandbox's, for its pairs. a task with a cache on a
   sandbox with none is a load error.
 - **drivers**: docker, podman and lxd. bwrap and the host driver are load errors for now.
@@ -79,7 +92,8 @@ with no cache at all.
 - **`cache.log`** in the run dir: one json line per request an entry covered: `ts`, `pair`, `method`, `url`, `key`,
   `result` (`hit`, `miss`, `shared`, `checked`, `replaced`, `bypass`, `failed`, `cut`), `reason`, `status`, `bytes`, `ms`, and for one
   answered from an object `stored` and `fetch_ms`, how long its first fetch took. `fetch_ms` in place of `ms` is
-  about what the request would have taken with no cache.
+  about what the request would have taken with no cache. a `failed` line, and the `disk-full` one whose write
+  stopped the storing, carry `error`: what the origin's or the store's trouble said.
 - **a pair's `metadata.json`** gets a `cache` record: the count of each result, the bytes served from the cache and
   the bytes fetched.
 
