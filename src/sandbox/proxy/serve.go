@@ -243,7 +243,7 @@ func New(o Options) (*Proxy, error) {
 		}
 	}
 	guard := &Guard{AllowPrivate: o.Policy.AllowPrivate, Refuse: o.Refuse}
-	tlsConf := &tls.Config{VerifyConnection: checkStaple}
+	tlsConf := &tls.Config{VerifyConnection: CheckStaple}
 	if o.Roots != nil {
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(o.Roots) {
