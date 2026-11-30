@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -222,6 +223,9 @@ type Line struct {
 	MS      int64  `json:"ms"`
 	Stored  string `json:"stored,omitempty"`
 	FetchMS int64  `json:"fetch_ms,omitempty"`
+	// Error is what the origin's or the store's trouble said, for a failed
+	// fetch and for the write that stopped the storing.
+	Error string `json:"error,omitempty"`
 }
 
 func (s *Server) record(l Line) {
@@ -657,6 +661,9 @@ func (c *countWriter) Write(p []byte) (int, error) {
 func (s *Server) origin(ctx context.Context, req *http.Request, sc *scope, cond http.Header) (*http.Response, error) {
 	out := req.Clone(ctx)
 	out.RequestURI = ""
+	// the client's wish for its own connection, not this one's: left set, the
+	// transport would dial the origin anew for every request.
+	out.Close = false
 	out.Header = endToEnd(req.Header)
 	for k, v := range cond {
 		out.Header[k] = v
@@ -671,7 +678,7 @@ func (s *Server) pass(w http.ResponseWriter, req *http.Request, sc *scope, line 
 		if line.Result == "" {
 			line.Result = "failed"
 		}
-		line.Reason = failReason(err, line.Reason)
+		line.Reason, line.Error = failReason(err, line.Reason), cutError(err)
 		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -771,7 +778,8 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 	// between two reads of its body, does: the key is not held forever.
 	ctx, cancel := context.WithCancel(context.WithoutCancel(req.Context()))
 	defer cancel()
-	idle := time.AfterFunc(fetchIdle, cancel)
+	var silent atomic.Bool
+	idle := time.AfterFunc(fetchIdle, func() { silent.Store(true); cancel() })
 	defer idle.Stop()
 	var cond http.Header
 	if stale != nil {
@@ -782,7 +790,10 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		if stale != nil {
 			stale.Close() // an origin out of reach serves nothing stale
 		}
-		line.Result, line.Reason = "failed", failReason(err, "")
+		if silent.Load() {
+			err = fmt.Errorf("no answer from the origin in %s", fetchIdle)
+		}
+		line.Result, line.Reason, line.Error = "failed", failReason(err, ""), cutError(err)
 		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -803,7 +814,7 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 			obj, err := s.store.Remark(key, s.cfg.Mark, stale)
 			if err != nil {
 				s.diskFull()
-				line.Result, line.Reason = "bypass", "disk-full"
+				line.Result, line.Reason, line.Error = "bypass", "disk-full", cutError(err)
 				s.pass(w, req, sc, line)
 				return
 			}
@@ -834,7 +845,7 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 	ow, err := s.store.Create(key)
 	if err != nil {
 		s.diskFull()
-		line.Result, line.Reason = "bypass", "disk-full"
+		line.Result, line.Reason, line.Error = "bypass", "disk-full", cutError(err)
 		s.relay(w, resp, header, line)
 		return
 	}
@@ -857,7 +868,7 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 			if _, werr := ow.Write(buf[:n]); werr != nil {
 				s.diskFull()
 				ow.Abort()
-				line.Result, line.Reason = "bypass", "disk-full"
+				line.Result, line.Reason, line.Error = "bypass", "disk-full", cutError(werr)
 				// the object is lost: this request is cut short, as a
 				// failed fetch cuts its requests, and its client is told.
 				panic(http.ErrAbortHandler)
@@ -892,7 +903,7 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		Stored: time.Now(), FetchMS: fetchMS, Mark: s.cfg.Mark})
 	if err != nil {
 		s.diskFull()
-		line.Result, line.Reason, line.Bytes = "bypass", "disk-full", sent
+		line.Result, line.Reason, line.Bytes, line.Error = "bypass", "disk-full", sent, cutError(err)
 		panic(http.ErrAbortHandler) // cut short: the last bytes are never sent without the object in place
 	}
 	if !put {
@@ -936,6 +947,15 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, header http.H
 		w.Header()[k] = v
 	}
 	abortOn(err, line)
+}
+
+// cutError is an error's text as a log line carries it, cut to 200 bytes.
+func cutError(err error) string {
+	msg := err.Error()
+	if len(msg) > 200 {
+		msg = msg[:200]
+	}
+	return msg
 }
 
 func (s *Server) diskFull() {

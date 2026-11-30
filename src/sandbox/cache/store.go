@@ -95,11 +95,16 @@ func realDir(d string) error {
 	if st.Mode().Perm()&0o022 != 0 {
 		return fmt.Errorf("%s is writable by others (%v)", d, st.Mode().Perm())
 	}
-	if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok && !ownerOK(int(sys.Uid), os.Getuid()) {
 		return fmt.Errorf("%s is not the cache's user's (uid %d)", d, sys.Uid)
 	}
 	return nil
 }
+
+// ownerOK says whether a store directory owned by uid is one the cache, run
+// as me, may use. root's is: another user cannot make one, and Docker
+// Desktop's bind mounts report root for a directory that is the user's.
+func ownerOK(uid, me int) bool { return uid == me || uid == 0 }
 
 // Clean removes the regular files under dir's tmp/, following no link.
 func Clean(dir string) error {

@@ -127,7 +127,17 @@ func TestCheckUnreachableServesNothingStale(t *testing.T) {
 	lb, c := shared(t, dir, "run2", host)
 	code, _ := get(t, c, u, nil)
 	assert.Equal(t, code, http.StatusBadGateway)
-	assert.EqualArrays(t, results(lb.lines(t)), []string{"failed/dial"})
+	ls := lb.lines(t)
+	assert.EqualArrays(t, results(ls), []string{"failed/dial"})
+	assert.That(t, strings.Contains(ls[0].Error, "connect"), "the line says what failed: %q", ls[0].Error)
+}
+
+// root's directory is as good as the cache's own: no other user makes one,
+// and Docker Desktop's bind mounts report it for the user's.
+func TestStoreDirOwner(t *testing.T) {
+	assert.That(t, ownerOK(501, 501))
+	assert.That(t, ownerOK(0, 501))
+	assert.That(t, !ownerOK(502, 501))
 }
 
 // two caches on one directory in one invocation: one fetch between them.

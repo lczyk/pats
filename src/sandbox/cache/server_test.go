@@ -465,3 +465,51 @@ func TestFetchIdle(t *testing.T) {
 	_, body := get(t, c, o.URL+"/x", nil)
 	assert.Equal(t, body, "ok")
 }
+
+// a client that asks for its own connection to be closed says nothing of the
+// cache's to the origin: that one is kept and used again.
+func TestClientCloseKeepsTheOriginConnection(t *testing.T) {
+	var conns atomic.Int32
+	o := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, r.URL.Path)
+	}))
+	o.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	o.Start()
+	defer o.Close()
+	host := strings.TrimPrefix(o.URL, "http://")
+	_, _, proxyURL := newCache(t, Config{Policies: map[string]Policy{"p": {Entries: []RawEntry{{Match: host}}, AllowPrivate: true}}})
+	c := client(proxyURL, "", "")
+	for i := range 5 {
+		req, _ := http.NewRequest("GET", fmt.Sprintf("%s/%d", o.URL, i), nil)
+		req.Close = true
+		resp, err := c.Do(req)
+		require.NoError(t, err)
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		assert.Equal(t, string(b), fmt.Sprintf("/%d", i))
+	}
+	assert.Equal(t, conns.Load(), int32(1))
+}
+
+// an origin that never answers is a failed fetch that says so, not a dial.
+func TestSilentOriginSaysSo(t *testing.T) {
+	old := fetchIdle
+	fetchIdle = 200 * time.Millisecond
+	defer func() { fetchIdle = old }()
+	unblock := make(chan struct{})
+	o := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-unblock }))
+	defer o.Close()
+	defer close(unblock)
+	host := strings.TrimPrefix(o.URL, "http://")
+	_, lb, purl := newCache(t, Config{Policies: map[string]Policy{"p": {Entries: []RawEntry{{Match: host}}, AllowPrivate: true}}})
+	code, _ := get(t, client(purl, "", ""), o.URL+"/x", nil)
+	assert.Equal(t, code, http.StatusBadGateway)
+	ls := lb.lines(t)
+	require.That(t, len(ls) == 1, "lines %v", ls)
+	assert.Equal(t, ls[0].Result, "failed")
+	assert.That(t, strings.Contains(ls[0].Error, "no answer from the origin"), "%q", ls[0].Error)
+}
