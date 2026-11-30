@@ -62,23 +62,23 @@ func TestCheckStaple(t *testing.T) {
 	chains := [][]*x509.Certificate{{leaf, ca}}
 
 	revoked := tls.ConnectionState{VerifiedChains: chains, OCSPResponse: staple(t, ca, leaf, key, ocsp.Revoked)}
-	assert.That(t, errors.Is(CheckStaple(revoked), ErrRevoked))
-	assert.Equal(t, upstreamReason(CheckStaple(revoked)), "revoked")
+	assert.That(t, errors.Is(checkStaple(revoked), ErrRevoked))
+	assert.Equal(t, upstreamReason(checkStaple(revoked)), "revoked")
 
 	good := tls.ConnectionState{VerifiedChains: chains, OCSPResponse: staple(t, ca, leaf, key, ocsp.Good)}
-	assert.NoError(t, CheckStaple(good))
+	assert.NoError(t, checkStaple(good))
 
 	assert.Equal(t, stapleStatus(good), "good")
 	assert.Equal(t, stapleStatus(revoked), "revoked")
 	unknown := tls.ConnectionState{VerifiedChains: chains, OCSPResponse: staple(t, ca, leaf, key, ocsp.Unknown)}
 	assert.Equal(t, stapleStatus(unknown), "unchecked")
-	assert.NoError(t, CheckStaple(unknown))
+	assert.NoError(t, checkStaple(unknown))
 	assert.Equal(t, stapleStatus(tls.ConnectionState{VerifiedChains: chains, OCSPResponse: []byte("junk")}), "unchecked")
 
 	// no staple, a staple that does not parse, or no verified chain: pass.
-	assert.NoError(t, CheckStaple(tls.ConnectionState{VerifiedChains: chains}))
-	assert.NoError(t, CheckStaple(tls.ConnectionState{VerifiedChains: chains, OCSPResponse: []byte("junk")}))
-	assert.NoError(t, CheckStaple(tls.ConnectionState{OCSPResponse: revoked.OCSPResponse}))
+	assert.NoError(t, checkStaple(tls.ConnectionState{VerifiedChains: chains}))
+	assert.NoError(t, checkStaple(tls.ConnectionState{VerifiedChains: chains, OCSPResponse: []byte("junk")}))
+	assert.NoError(t, checkStaple(tls.ConnectionState{OCSPResponse: revoked.OCSPResponse}))
 }
 
 // New wires the check into the upstream transport.

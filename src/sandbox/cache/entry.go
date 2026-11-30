@@ -19,20 +19,18 @@ import (
 )
 
 // RawEntry is one entry of a `cache:` list as a config writes it: a line, or
-// a mapping of match and any of except and key.
+// a mapping of match and key.
 type RawEntry struct {
-	Match  string
-	Except []string
-	Key    string
+	Match string
+	Key   string
 }
 
 type rawMapping struct {
-	Match  string   `yaml:"match" json:"match"`
-	Except []string `yaml:"except,omitempty" json:"except,omitempty"`
-	Key    string   `yaml:"key,omitempty" json:"key,omitempty"`
+	Match string `yaml:"match" json:"match"`
+	Key   string `yaml:"key,omitempty" json:"key,omitempty"`
 }
 
-func (r RawEntry) plain() bool { return len(r.Except) == 0 && r.Key == "" }
+func (r RawEntry) plain() bool { return r.Key == "" }
 
 func (r RawEntry) MarshalYAML() (any, error) {
 	if r.plain() {
@@ -48,24 +46,11 @@ func (r RawEntry) MarshalJSON() ([]byte, error) {
 	return json.Marshal(rawMapping(r))
 }
 
-// Same reports whether two entries are written alike.
-func (r RawEntry) Same(o RawEntry) bool {
-	if r.Match != o.Match || r.Key != o.Key || len(r.Except) != len(o.Except) {
-		return false
-	}
-	for i := range r.Except {
-		if r.Except[i] != o.Except[i] {
-			return false
-		}
-	}
-	return true
-}
-
 func (r *RawEntry) UnmarshalYAML(node *yaml.Node) error {
 	switch node.Kind {
 	case yaml.ScalarNode:
 		if node.Tag == "!!null" || strings.TrimSpace(node.Value) == "" {
-			return fmt.Errorf("line %d: an entry is a host, or a host and a path", node.Line)
+			return fmt.Errorf("line %d: an entry is a host", node.Line)
 		}
 		*r = RawEntry{Match: node.Value}
 		return nil
@@ -90,18 +75,8 @@ func (r *RawEntry) UnmarshalYAML(node *yaml.Node) error {
 				m.Match, err = str()
 			case "key":
 				m.Key, err = str()
-			case "except":
-				if v.Kind != yaml.SequenceNode || len(v.Content) == 0 {
-					return fmt.Errorf("line %d: except: want a list of one or more url parts", v.Line)
-				}
-				for _, item := range v.Content {
-					if item.Kind != yaml.ScalarNode || item.Value == "" {
-						return fmt.Errorf("line %d: except: an item is a url part", item.Line)
-					}
-					m.Except = append(m.Except, item.Value)
-				}
 			default:
-				return fmt.Errorf("line %d: unknown field %q in a cache entry (it takes match, except and key)", k.Line, k.Value)
+				return fmt.Errorf("line %d: unknown field %q in a cache entry (it takes match and key)", k.Line, k.Value)
 			}
 			if err != nil {
 				return err
@@ -116,7 +91,7 @@ func (r *RawEntry) UnmarshalYAML(node *yaml.Node) error {
 		*r = m
 		return nil
 	}
-	return fmt.Errorf("line %d: a cache entry is a line, or a mapping of match, except and key", node.Line)
+	return fmt.Errorf("line %d: a cache entry is a line, or a mapping of match and key", node.Line)
 }
 
 func (r *RawEntry) UnmarshalJSON(data []byte) error {
@@ -148,17 +123,18 @@ type Entry struct {
 	key *starlib.Script
 }
 
-// Parse checks a cache entry. it is read as an egress allow is, which for a
-// cache is the closed way: an entry covers a request only when every reading
-// of its path matches. what this step of the cache leaves out is refused by
-// name.
+// Parse checks a cache entry: a host as an egress allow writes one, with no
+// method and no path.
 func (r RawEntry) Parse() (Entry, error) {
-	e, err := proxy.ParseRawEntry(proxy.RawEntry{Match: r.Match, Except: r.Except}, false)
+	e, err := proxy.ParseRawEntry(proxy.RawEntry{Match: r.Match}, false)
 	if err != nil {
 		return Entry{}, err
 	}
 	if e.Methods() != nil {
 		return Entry{}, errors.New("a method has no place in a cache entry: a cache keeps answers to GET")
+	}
+	if e.URL() {
+		return Entry{}, errors.New("a cache entry is a host: the cache reads plain http and no https, so it has no path to match")
 	}
 	out := Entry{Raw: r, e: e}
 	if r.Key != "" {
@@ -181,9 +157,6 @@ func ParseList(raws []RawEntry) ([]Entry, error) {
 	}
 	return out, nil
 }
-
-// URL says whether the entry names a path, and so terminates its host.
-func (e Entry) URL() bool { return e.e.URL() }
 
 // Host is the entry's host part as written.
 func (e Entry) Host() string { return e.e.Raw }

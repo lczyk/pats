@@ -4,7 +4,6 @@
 package proxy
 
 import (
-	"bufio"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -21,24 +20,13 @@ import (
 	"time"
 )
 
-// Signer mints per-host leaf certs signed by the run CA, cached until they
-// near their end.
+// Signer mints per-host leaf certs signed by the run CA, cached.
 type Signer struct {
 	ca    tls.Certificate
 	caX   *x509.Certificate
 	mu    sync.Mutex
 	cache map[string]*tls.Certificate
 }
-
-// leafLife is how long a leaf is valid, and leafRenew how long before its end
-// it is minted again: a cache lives longer than a leaf.
-const (
-	leafLife  = 24 * time.Hour
-	leafRenew = time.Hour
-)
-
-// Leaf is the leaf for host, signed by the CA.
-func (s *Signer) Leaf(host string) (*tls.Certificate, error) { return s.leaf(host) }
 
 // NewSigner accepts the CA cert/key as either a file path or inline PEM
 // (detected by the PEM header). inline keeps the key out of any mounted or
@@ -65,7 +53,7 @@ func loadKeyPair(certSpec, keySpec string) (tls.Certificate, error) {
 func (s *Signer) leaf(host string) (*tls.Certificate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if c, ok := s.cache[host]; ok && time.Until(c.Leaf.NotAfter) > leafRenew {
+	if c, ok := s.cache[host]; ok {
 		return c, nil
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -76,7 +64,7 @@ func (s *Signer) leaf(host string) (*tls.Certificate, error) {
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
 		Subject:      pkix.Name{CommonName: host},
 		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     minTime(time.Now().Add(leafLife), s.caX.NotAfter), // never past its CA
+		NotAfter:     time.Now().Add(24 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
@@ -89,11 +77,7 @@ func (s *Signer) leaf(host string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	x, err := x509.ParseCertificate(der)
-	if err != nil {
-		return nil, err
-	}
-	c := &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: x}
+	c := &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 	s.cache[host] = c
 	return c, nil
 }
@@ -194,32 +178,6 @@ func (p *Proxy) handleMitm(w http.ResponseWriter, req *http.Request, host string
 	}))
 }
 
-// ServeConn serves one connection as net/http serves any it accepts, http/1.1
-// only, idle bounding its silences: a terminated connection's requests.
-// track, when set, is handed the connection's server before it serves, so a
-// shutdown can drain it, and the func it returns once it is done. a false from
-// track closes c unserved.
-func ServeConn(c net.Conn, idle time.Duration, h http.Handler, track func(*http.Server) (bool, func())) {
-	ln := &oneConn{conn: c, done: make(chan struct{})}
-	srv := connServer(ln, idle, h)
-	if track != nil {
-		ok, done := track(srv)
-		if !ok {
-			c.Close()
-			return
-		}
-		defer done()
-	}
-	_ = srv.Serve(ln)
-	if ln.conn != nil { // shut down before it was accepted
-		c.Close()
-	}
-}
-
-// BufConn is c read through r: bytes a client sent behind its CONNECT, which
-// the server's reader already holds.
-func BufConn(c net.Conn, r *bufio.Reader) net.Conn { return bufConn{Conn: c, r: r} }
-
 // idleWait is how long a client's connection may sit between requests.
 const idleWait = 2 * time.Minute
 
@@ -230,14 +188,9 @@ const idleWait = 2 * time.Minute
 // silences.
 func serveConn(c net.Conn, idle time.Duration, h http.Handler) {
 	ln := &oneConn{conn: c, done: make(chan struct{})}
-	_ = connServer(ln, idle, h).Serve(ln)
-}
-
-// connServer is the server of ln's one connection.
-func connServer(ln *oneConn, idle time.Duration, h http.Handler) *http.Server {
 	h1 := new(http.Protocols)
 	h1.SetHTTP1(true)
-	return &http.Server{
+	srv := &http.Server{
 		Handler:   h,
 		Protocols: h1,
 		// "OPTIONS *" is a request like any other: decided, relayed, audited.
@@ -251,6 +204,7 @@ func connServer(ln *oneConn, idle time.Duration, h http.Handler) *http.Server {
 			}
 		},
 	}
+	_ = srv.Serve(ln)
 }
 
 // oneConn is a listener of one connection: accepted once, and then nothing
@@ -286,11 +240,4 @@ func (oneAddr) String() string  { return "conn" }
 func sameHost(got, want string) bool {
 	n, err := NormalizeHost(got)
 	return err == nil && n == want
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
 }
