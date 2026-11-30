@@ -393,9 +393,11 @@ an invocation that uses two places (a docker sandbox and an lxd one) has two cac
   origin has withdrawn (a `404` or a `410` to a check) and what a killed cache left (next). there is no eviction,
   `pats clean` does not look at it, and it is emptied by removing it. the closing line says its size.
 - **what a killed cache left.** fetches in progress and the holds' files are under `tmp/` in the directory, on its
-  filesystem so the rename is one. `tmp/` is pats's own and nothing of the user's belongs there. with the lock held
-  nobody else is writing there, so an invocation removes what is in it before its caches start, regular files
-  only, without following a link.
+  filesystem so the rename is one. `tmp/` is pats's own and nothing of the user's belongs there. a killed pats
+  lets its lock go, but its caches may outlive it, so the lock alone does not say nobody writes there: every cache
+  on the directory keeps a shared `flock` on `<dir>/serving` for its life. the invocation's first cache takes it
+  alone first, is refused while a cache of an earlier invocation still holds it, and then removes what is in
+  `tmp/`, regular files only, without following a link. as built (step 3).
 - **how the cache reaches it** is the driver's: bound into the cache's container under docker and podman, as the
   project and a pair's temp dirs are bound today; a disk device on a local lxd server, which is new to pats, whose
   lxd sessions copy a mount in and sync it back and so could not hold a store two processes write; the path itself

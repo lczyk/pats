@@ -52,7 +52,8 @@ with no cache. https on a host no url entry names is a tunnel, as it is not decr
 with no cache at all.
 
 - **one invocation a directory.** pats takes a lock on `<dir>/lock` before any cache starts and holds it to the end.
-  another pats on the same directory is refused: `another pats command is using <dir> (lock held)`.
+  another pats on the same directory is refused: `another pats command is using <dir> (lock held)`. a cache of a
+  killed pats that still runs refuses the next invocation's caches until it is stopped.
 - **an earlier run's object is checked** the first time this run asks for it: a conditional request to the url it
   was fetched from, with its `ETag` and `Last-Modified`. a `304` serves it (`checked`), a `200` replaces it
   (`replaced`), a `404` or `410` takes it away. an origin out of reach fails the request: nothing stale is served.
