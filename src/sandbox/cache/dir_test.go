@@ -282,3 +282,33 @@ func TestRefetchWithdrawnRemoves(t *testing.T) {
 	})
 	assert.Equal(t, n, 0)
 }
+
+// a cache of a killed pats may outlive it: the next invocation's lead is
+// refused until it is gone, and only then cleans tmp/.
+func TestLeadRefusedWhileAnEarlierCacheServes(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{Mark: "run1", Shared: true, Lead: true, Policies: map[string]Policy{"p": {Entries: []RawEntry{{Match: "a.test"}}}}}
+	old, err := New(cfg, dir, nil, nil)
+	require.NoError(t, err)
+	// the same invocation's other caches share the hold.
+	cfg.Lead = false
+	other, err := New(cfg, dir, nil, nil)
+	require.NoError(t, err)
+	defer other.closeProbe()
+	left := filepath.Join(dir, "tmp", "hold-x")
+	require.NoError(t, os.WriteFile(left, nil, 0o600))
+
+	cfg.Mark, cfg.Lead = "run2", true
+	_, err = New(cfg, dir, nil, nil)
+	assert.ErrorIs(t, err, ErrStillServing)
+	_, err = os.Stat(left)
+	assert.NoError(t, err) // a live cache's file stays
+
+	old.closeProbe()
+	other.closeProbe()
+	s, err := New(cfg, dir, nil, nil)
+	require.NoError(t, err)
+	defer s.closeProbe()
+	_, err = os.Stat(left)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
