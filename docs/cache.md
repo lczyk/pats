@@ -46,10 +46,28 @@ range and a conditional request are answered from a kept object. what an entry d
 with no cache. https on a host no url entry names is a tunnel, as it is not decrypted. a `Vary` on `Authorization`,
 `Cookie` or `Origin` is moot, since a request carrying one is never served from the store.
 
+## across runs
+
+`pats run --cache-dir <dir>` (or `PATS_CACHE_DIR`) keeps what the cache fetched for the next run. `--no-cache` runs
+with no cache at all.
+
+- **one invocation a directory.** pats takes a lock on `<dir>/lock` before any cache starts and holds it to the end.
+  another pats on the same directory is refused: `another pats command is using <dir> (lock held)`.
+- **an earlier run's object is checked** the first time this run asks for it: a conditional request to the url it
+  was fetched from, with its `ETag` and `Last-Modified`. a `304` serves it (`checked`), a `200` replaces it
+  (`replaced`), a `404` or `410` takes it away. an origin out of reach fails the request: nothing stale is served.
+  an object with no validator, or asked for by another url under a `key`, is fetched again.
+- **one fetch a key**, across two places' caches on one directory too: a lock per key under `tmp/`. a place whose
+  mount carries no lock to the other's is a start error.
+- **drivers.** docker and podman bind the directory. lxd needs the server on this machine, and binds it as a disk
+  device with `shift=true`. a remote server is a start error. the cache runs as you, so what it writes is yours.
+- **the directory is yours.** nothing is evicted and `pats clean` leaves it alone: remove it to empty it. the run's
+  closing lines say how much it holds.
+
 ## the record
 
 - **`cache.log`** in the run dir: one json line per request an entry covered: `ts`, `pair`, `method`, `url`, `key`,
-  `result` (`hit`, `miss`, `shared`, `bypass`, `failed`, `cut`), `reason`, `status`, `bytes`, `ms`, and for one
+  `result` (`hit`, `miss`, `shared`, `checked`, `replaced`, `bypass`, `failed`, `cut`), `reason`, `status`, `bytes`, `ms`, and for one
   answered from an object `stored` and `fetch_ms`, how long its first fetch took. `fetch_ms` in place of `ms` is
   about what the request would have taken with no cache.
 - **a pair's `metadata.json`** gets a `cache` record: the count of each result, the bytes served from the cache and

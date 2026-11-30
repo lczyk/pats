@@ -641,7 +641,9 @@ the strict snap (`snap.md`) runs docker and local lxd, and the cache needs nothi
 2. termination: url entries and `except`, the cache's CA and its delivery. as built: the CA is minted per place
    when one of its policies has a url entry, valid 30 days, its key passed by env and never written. its cert is
    appended to a machine proxy's trust, after the pair's own CA in the bundle, so neither replaces the other.
-3. `--cache-dir`, its lock, and the check across runs.
+3. `--cache-dir`, its lock, and the check across runs. as built: on `pats run` only, since judge and score start no cache
+   yet. the probe is the first cache's hold, which each other cache must be refused, so it is made only when two
+   places share the directory.
 4. `when` and `key`, with `egress-when.md`.
 
 ## later
