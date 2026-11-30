@@ -1,6 +1,8 @@
 # a cache proxy for a run
 
-status: step 1 of "in steps" implemented, with the departures "as built" lists at the end. builds on
+status: steps 1 and 3 of "in steps" implemented, with the departures "as built" lists at the end. steps 2 and 4
+were built and taken out again, and what below describes termination, url entries, `except`, `when` and `store` is not in
+the tree (`cache-real-runs.md`). builds on
 `chained-egress.md` (the cache is an upstream pats starts itself) and shares its entry grammar with
 `docs/egress.md`, `egress-except.md` and `egress-when.md`.
 
@@ -537,7 +539,7 @@ docker: ~/pats-cache`. a dry run prints the same plan.
   - `replaced`: an earlier run's object, fetched again.
   - `bypass`: covered and not stored, with a `reason`. each is named where its rule is: `credentials`, `body`,
     `status`, `incomplete`, `set-cookie`, `no-store`, `vary`, `head`, `range`, `precondition`, `when-error`,
-    `key-error`, `store`, `store-error`, `disk-full`.
+    `key-error`, `disk-full`.
   - `failed`: the origin gave no answer to pass on. the `reason` is the egress audit's for the same trouble (`dial`,
     `upstream: <status>` behind a machine proxy, a tls failure), there is no `status`, and `ms` is how long it took
     to fail.
@@ -641,14 +643,13 @@ the strict snap (`snap.md`) runs docker and local lxd, and the cache needs nothi
 
 1. plain http: bare host entries, the run's own store, the scopes and the guard, lxd's sudo rule, docker and lxd,
    the record. a url entry is a load error until the next step. this alone covers the archive.
-2. termination: url entries and `except`, the cache's CA and its delivery. as built: the CA is minted per place
-   when one of its policies has a url entry, valid 30 days, its key passed by env and never written. its cert is
-   appended to a machine proxy's trust, after the pair's own CA in the bundle, so neither replaces the other.
+2. termination: url entries and `except`, the cache's CA and its delivery. built, then taken out
+   (`cache-real-runs.md`): a url entry is a load error again, and https is a tunnel.
 3. `--cache-dir`, its lock, and the check across runs. as built: on `pats run` only, since judge and score start no cache
    yet. the probe is the first cache's hold, which each other cache must be refused, so it is made only when two
    places share the directory.
-4. `when` and `key`, with `egress-when.md`. as built: `key` came with step 1 and `when` here. every `when` and `key`
-   asked about one request spends from one step budget, the egress `when`'s per request.
+4. `when` and `key`, with `egress-when.md`. as built: `key` came with step 1. `when` was built, then taken out with
+   the url entries it narrows.
 
 ## later
 
@@ -663,11 +664,8 @@ the grammar above, and a config that writes one is refused.
   every pair may still share. under a held key (`key-proxy.md`) the header is a placeholder that differs per pair, so
   such an entry keys it out.
 
-  as built, in part: `store` is in the grammar, handed `req`, `resp`, `re` and `out`, and `out.store(True)` keeps a
-  whole `200` past a `Set-Cookie`, a `no-store` or a `Vary` (never past a status, a trailer or a body cut short),
-  `out.store(False)` refuses (`store`), no call leaves the fixed rules, a failure keeps nothing (`store-error`). the
-  `Set-Cookie` is not stored. a `304` at a check is asked about the same way. it shares the request's step budget.
-  not built: a request with a credential still passes by before any fetch, so `store` is never asked about one.
+  it was built in part and taken out with termination, since it only matters where the cache reads https
+  (`cache-real-runs.md` has what it did).
 - **objects that are never checked.** a `key` marking, by a call on `out`, what a url names for good (a pool deb,
   a blob addressed by its hash), so that an earlier run's copy is served with no request to its origin: no check to
   pay for, and a run that works with the origin down. it was in this proposal and came out, since it is a key in
@@ -771,15 +769,18 @@ step 1, on branch `cache-proxy`:
 - **in**: `cache:` on a sandbox and a task, entries as hosts with an optional `key`; one cache a place under docker,
   podman and lxd, from the proxy image, started before the first pair and stopped at the end; scopes by an hmac
   token; the guard per scope, with pats's egress pool and the cache's own address refused; one fetch for a key
-  inside a cache, the object put in place before its first asker's last byte; the store rules, `HEAD`, one range
-  and a conditional request from an object; `cache.log` routed into each run dir and each pair's record written once
-  the caches' logs are drained; `pats cache run`.
+  inside a cache, the object put in place before its first asker's last byte; the rules for what is kept, `HEAD`,
+  one range and a conditional request from an object; `cache.log` routed into each run dir and each pair's record
+  written once the caches' logs are drained; `pats cache run`.
 - **departures**: a request that waits on another's fetch gets the object once it is whole, not as it grows. a
   fetch is never abandoned: it runs to its end whoever has gone, and a first asker that stops reading for 30s is
   dropped while the fetch goes on. both are narrower than "what is stored" allows, and `fizz/cache_hold.fizz`
   still holds of them.
   several ranges are answered from the object (net/http's `ServeContent`), not sent to the origin. the record has no
   entries in force or store path yet. the run's closing line and `pats report` say nothing of the cache yet.
-- **not yet**: tls termination and url entries (step 2), `--cache-dir`, its lock, the hold across caches and the
-  check across runs (step 3), `when` (step 4, the starlark is there), bwrap and the host driver, `pats cache check`
-  and `log`, lxd's sudo `env_keep`, a judge's and a step's scopes, the harness-host check at load.
+- **not yet**: bwrap and the host driver, `pats cache check` and `log`, lxd's sudo `env_keep`, a judge's and a
+  step's scopes, the harness-host check at load.
+- **built and taken out**: tls termination and url entries (step 2), `when` (step 4) and `store`. real runs
+  (`cache-real-runs.md`) showed nearly all of the gain in plain http and the kept directory, and most of the
+  machinery and the risk in these three. the code is in the history, on the commits before
+  `refactor(cache): no store on an entry`.

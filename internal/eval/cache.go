@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/lczyk/pats/internal/config"
 	"github.com/lczyk/pats/src/sandbox"
@@ -175,14 +174,6 @@ func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPai
 			}
 		}
 		cs := sandbox.CacheStart{Config: string(cfgJSON), Log: rc.log.source(), ID: id, Image: img, Dir: dir}
-		if terminates(configs[key]) {
-			cert, caKey, err := sandbox.GenCAFor("pats cache CA", cacheCALife)
-			if err != nil {
-				rc.stop()
-				return nil, fmt.Errorf("cache CA: %w", err)
-			}
-			cs.CACert, cs.CAKey = string(cert), string(caKey)
-		}
 		svc, err := cr.StartCache(ctx, cs)
 		if err != nil {
 			rc.stop()
@@ -253,23 +244,6 @@ func ownedByUser(path string) error {
 		return fmt.Errorf("they come out as uid %d, not yours (%d): under lxd the store needs a server that can shift ids (shift=true)", sys.Uid, os.Getuid())
 	}
 	return nil
-}
-
-// cacheCALife is how long a cache's CA is valid: past any run, and its key
-// dies with the cache.
-const cacheCALife = 30 * 24 * time.Hour
-
-// terminates says whether a place's cache terminates any host: some policy
-// has a url entry, which a CA is minted for.
-func terminates(c *cache.Config) bool {
-	for _, p := range c.Policies {
-		for _, e := range p.Entries {
-			if pe, err := e.Parse(); err == nil && pe.URL() {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func randomHex(n int) string {

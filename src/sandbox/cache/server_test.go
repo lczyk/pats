@@ -17,6 +17,7 @@ import (
 
 	"github.com/lczyk/assert"
 	"github.com/lczyk/assert/require"
+	"gopkg.in/yaml.v3"
 )
 
 type origin struct {
@@ -285,12 +286,32 @@ func TestEntriesAtLoad(t *testing.T) {
 	}
 	_, err := RawEntry{Match: "a.test", Key: "nothere"}.Parse()
 	assert.Error(t, err, "undefined")
-	_, err = RawEntry{Match: "a.test/**", When: "out.match(True)"}.Parse()
-	assert.NoError(t, err)
-	_, err = RawEntry{Match: "a.test", When: "out.match(True)"}.Parse()
-	assert.Error(t, err, "url entry")
+	// the cache reads no https, so an entry has no path, and none of what an
+	// egress entry hangs on one.
 	_, err = RawEntry{Match: "a.test/**"}.Parse()
-	assert.NoError(t, err)
+	assert.Error(t, err, "is a host")
+	for _, field := range []string{"when: out.match(True)", "except: [/x]", "store: out.store(True)"} {
+		var es []RawEntry
+		err = yaml.Unmarshal([]byte("- match: a.test\n  "+field+"\n"), &es)
+		assert.Error(t, err, "unknown field", field)
+	}
+}
+func TestSplitHostPort(t *testing.T) {
+	for in, want := range map[string]string{
+		"a.test":       "a.test 443 true",
+		"a.test:8443":  "a.test 8443 true",
+		"[::1]:8443":   "::1 8443 true",
+		"[::1]":        "::1 443 true",
+		"a.test:bad":   " 0 false",
+		"a.test:99999": " 0 false",
+		"a.test:0":     " 0 false",
+		"a.test:":      " 0 false",
+		"::1":          " 0 false",
+		"":             " 443 false",
+	} {
+		h, p, ok := splitHostPort(in)
+		assert.Equal(t, fmt.Sprint(h, " ", p, " ", ok), want, in)
+	}
 }
 
 func TestKeyErrors(t *testing.T) {
@@ -512,4 +533,31 @@ func TestSilentOriginSaysSo(t *testing.T) {
 	require.That(t, len(ls) == 1, "lines %v", ls)
 	assert.Equal(t, ls[0].Result, "failed")
 	assert.That(t, strings.Contains(ls[0].Error, "no answer from the origin"), "%q", ls[0].Error)
+}
+
+// a browser's cross-origin request passes by: its answer is for that origin.
+func TestOriginBypasses(t *testing.T) {
+	o := newOrigin(t)
+	_, lb, purl := newCache(t, onePolicy(o))
+	c := client(purl, "", "")
+	for range 2 {
+		get(t, c, o.URL+"/f", map[string]string{"Origin": "https://a.test"})
+	}
+	assert.Equal(t, o.hits.Load(), int32(2))
+	assert.EqualArrays(t, results(lb.lines(t)), []string{"bypass/origin", "bypass/origin"})
+}
+
+// a CONNECT whose target is no host and port is refused, not dialled.
+func TestTunnelBadTarget(t *testing.T) {
+	o := newOrigin(t)
+	_, _, purl := newCache(t, onePolicy(o))
+	for _, target := range []string{o.host() + ":bad", "::1"} {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(purl, "http://"))
+		require.NoError(t, err)
+		fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+		status, _ := bufio.NewReader(conn).ReadString('\n')
+		conn.Close()
+		assert.ContainsString(t, status, " 400 ", target)
+	}
+	assert.Equal(t, o.hits.Load(), int32(0))
 }

@@ -869,23 +869,6 @@ func (e Entry) Covers(host string, port uint16) bool {
 // allow does: its host, its method, every reading of its path, its when and
 // its except. failed is a when that failed, which does not admit.
 func (e Entry) Admits(q Req) (admits bool, whenErr string) {
-	return e.AdmitsWith(q, NewAsking())
-}
-
-// Asking is one request's asking of scripts: the step budget every entry's
-// when, and a cache's keys, spend from together, and its decoded parts.
-type Asking struct{ a *asked }
-
-// NewAsking starts a request's asking.
-func NewAsking() *Asking { return &Asking{a: newAsked()} }
-
-// Budget is the request's step budget, for a script asked beside the whens.
-func (k *Asking) Budget() *starlib.Budget { return &k.a.budget }
-
-// AdmitsWith is Admits under a request's asking: a second entry asked about
-// the same request spends from the same budget. whenErr is this entry's
-// failure only.
-func (e Entry) AdmitsWith(q Req, k *Asking) (admits bool, whenErr string) {
 	h, err := NormalizeHost(q.Host)
 	if err != nil || !e.matchesHost(h, q.Port) || !e.matchesMethod(q.Method) {
 		return false, ""
@@ -897,14 +880,10 @@ func (e Entry) AdmitsWith(q Req, k *Asking) (admits bool, whenErr string) {
 	if !e.URL() {
 		return true, ""
 	}
-	ask := k.a
-	before := ask.err
+	ask := newAsked()
 	ok, _ := e.admitsWhen(q, ask)
 	if ok && e.withheld(q.Method, q.Path, q.RawQuery) != nil {
 		ok = false
 	}
-	if ask.err != before {
-		return ok, ask.err
-	}
-	return ok, ""
+	return ok, ask.err
 }

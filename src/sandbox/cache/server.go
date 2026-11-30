@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -68,13 +66,6 @@ type Config struct {
 	// Refuse lists ranges never dialled, whatever a policy allows: pats's
 	// egress pool, the cache's own listener.
 	Refuse []netip.Prefix `json:"refuse,omitempty"`
-	// CACert and CAKey are the cache's CA, pem, for the hosts a url entry
-	// terminates. they travel by env, apart from the rest.
-	CACert string `json:"-"`
-	CAKey  string `json:"-"`
-	// Roots are certificates an origin may be vouched for by besides the
-	// system's: the machine proxy's, behind one that inspects tls. pem.
-	Roots string `json:"-"`
 }
 
 // Token is the credential a scope's sandbox is handed, in its proxy url:
@@ -104,10 +95,8 @@ type scope struct {
 // Server is the cache.
 type Server struct {
 	cfg     Config
-	signer  *proxy.Signer // nil: no CA, no host terminated
-	hello   time.Duration // helloWait, but for a test
-	probe   *os.File      // the probe hold, for the first cache of a shared store
-	serving *os.File      // the hold on serving, for every cache of a shared store
+	probe   *os.File // the probe hold, for the first cache of a shared store
+	serving *os.File // the hold on serving, for every cache of a shared store
 	scopes  map[string]*scope
 	store   *Store
 	log     io.Writer
@@ -115,8 +104,6 @@ type Server struct {
 
 	mu       sync.Mutex
 	inflight map[string]*fetch
-	sessions map[*http.Server]struct{} // terminated connections being served
-	closing  bool
 	full     bool // the disk filled: nothing more is stored
 }
 
@@ -135,26 +122,9 @@ func New(cfg Config, dir string, chain *proxy.Chain, log io.Writer) (*Server, er
 	if cfg.Secret == "" && len(cfg.Policies) > 1 {
 		return nil, errors.New("several policies need a secret to tell their scopes apart")
 	}
-	s := &Server{cfg: cfg, scopes: map[string]*scope{}, store: &Store{Dir: dir}, log: log, inflight: map[string]*fetch{}, hello: helloWait}
+	s := &Server{cfg: cfg, scopes: map[string]*scope{}, store: &Store{Dir: dir}, log: log, inflight: map[string]*fetch{}}
 	if s.log == nil {
 		s.log = io.Discard
-	}
-	if cfg.CACert != "" {
-		var err error
-		if s.signer, err = proxy.NewSigner(cfg.CACert, cfg.CAKey); err != nil {
-			return nil, fmt.Errorf("ca: %w", err)
-		}
-	}
-	tlsConf := &tls.Config{VerifyConnection: proxy.CheckStaple}
-	if cfg.Roots != "" {
-		pool, err := x509.SystemCertPool()
-		if err != nil || pool == nil {
-			pool = x509.NewCertPool()
-		}
-		if !pool.AppendCertsFromPEM([]byte(cfg.Roots)) {
-			return nil, errors.New("roots: no certificates")
-		}
-		tlsConf.RootCAs = pool
 	}
 	for name, p := range cfg.Policies {
 		es, err := ParseList(p.Entries)
@@ -166,11 +136,7 @@ func New(cfg Config, dir string, chain *proxy.Chain, log io.Writer) (*Server, er
 		if p.AllowPrivate {
 			reach = "private"
 		}
-		sc := &scope{entries: es, up: proxy.NewUpstream(g, chain, tlsConf, true), reach: reach}
-		if sc.terminatesAny() && s.signer == nil {
-			return nil, fmt.Errorf("policy %s: a url entry terminates tls, which needs the cache's CA", name)
-		}
-		s.scopes[name] = sc
+		s.scopes[name] = &scope{entries: es, up: proxy.NewUpstream(g, chain, nil, true), reach: reach}
 	}
 	if err := s.store.Open(!cfg.Shared); err != nil {
 		return nil, fmt.Errorf("store: %w", err)
@@ -269,29 +235,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	req.Header.Del("Proxy-Authorization")
 	if req.Method == http.MethodConnect {
-		s.tunnel(w, req, sc, label)
+		s.tunnel(w, req, sc)
 		return
 	}
 	if req.URL.Scheme != "http" || req.URL.Host == "" {
 		http.Error(w, "a proxy request names its url", http.StatusBadRequest)
 		return
 	}
-	s.serve(w, req, sc, label, "http")
+	s.serve(w, req, sc, label)
 }
 
-// tunnel pipes a CONNECT the cache does not terminate: it checks the dial and
+// tunnel pipes a CONNECT, which the cache does not read: it checks the dial and
 // copies bytes.
-func (s *Server) tunnel(w http.ResponseWriter, req *http.Request, sc *scope, label string) {
+func (s *Server) tunnel(w http.ResponseWriter, req *http.Request, sc *scope) {
 	host, port, ok := splitHostPort(req.Host)
 	if !ok {
 		http.Error(w, "a CONNECT names a host and a port", http.StatusBadRequest)
 		return
 	}
 	target := net.JoinHostPort(host, strconv.Itoa(int(port)))
-	if sc.terminates(host, port) {
-		s.terminate(w, req, sc, label, host, port)
-		return
-	}
 	up, err := sc.up.Dial(req.Context(), "tcp", target)
 	if err != nil {
 		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
@@ -364,10 +326,10 @@ func endToEnd(h http.Header) http.Header {
 
 // serve answers a plain http request: from the store, by a fetch it stores,
 // or passed to its origin as with no cache.
-func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, label, scheme string) {
+func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, label string) {
 	start := time.Now()
 	host, port := hostPort(req.URL)
-	q := proxy.Req{Host: host, Port: port, Method: req.Method, Scheme: scheme, Path: req.URL.Path, RawQuery: req.URL.RawQuery, Header: req.Header}
+	q := proxy.Req{Host: host, Port: port, Method: req.Method, Scheme: "http", Path: req.URL.Path, RawQuery: req.URL.RawQuery, Header: req.Header}
 	line := Line{Pair: label, Method: req.Method, URL: req.URL.Redacted()}
 	finish := func() {
 		line.TS = start.UTC().Format("2006-01-02T15:04:05.000Z07:00")
@@ -375,8 +337,8 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 		s.record(line)
 	}
 
-	key, by, ask, why := s.walk(sc, q, req.URL)
-	if by == nil {
+	key, covered, why := s.walk(sc, q, req.URL)
+	if !covered {
 		if why != "" {
 			line.Result, line.Reason = "bypass", why
 			defer finish()
@@ -512,7 +474,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 				s.pass(w, req, sc, &line)
 				return
 			}
-			s.fetchAndStore(w, req, sc, key, &line, release, stale, had, keeper(by, q, ask))
+			s.fetchAndStore(w, req, sc, key, &line, release, stale, had)
 			if had && line.Result == "miss" {
 				line.Result = "replaced" // an earlier run's object, fetched again
 			}
@@ -545,70 +507,31 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 }
 
 // walk asks the scope's entries in order: the first that covers the request
-// names its key, and is by. why is a failure that ended the walk. ask is the
-// request's budget, for what by is asked later.
-func (s *Server) walk(sc *scope, q proxy.Req, u *url.URL) (key string, by *Entry, ask *proxy.Asking, why string) {
-	ask = proxy.NewAsking()
-	for i := range sc.entries {
-		e := &sc.entries[i]
-		ok, werr := e.e.AdmitsWith(q, ask)
-		if werr != "" {
-			return "", nil, ask, "when-error"
-		}
-		if !ok {
+// names its key. why is a failure that ended the walk.
+func (s *Server) walk(sc *scope, q proxy.Req, u *url.URL) (key string, covered bool, why string) {
+	for _, e := range sc.entries {
+		if ok, _ := e.e.Admits(q); !ok {
 			continue
 		}
 		if e.key == nil {
-			return defaultKey(q, u), e, ask, ""
+			return defaultKey(q, u), true, ""
 		}
 		k := &starlib.Once{Name: "out.key"}
 		out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"key": k.Builtin()})
-		if err := e.key.Run(starlark.StringDict{"req": proxy.ReqValue(q), "re": starlib.Re, "out": out}, ask.Budget()); err != nil {
-			return "", nil, ask, "key-error"
+		if err := e.key.Run(starlark.StringDict{"req": proxy.ReqValue(q), "re": starlib.Re, "out": out}, nil); err != nil {
+			return "", false, "key-error"
 		}
 		if !k.Called {
 			continue // not this one
 		}
 		name, ok := k.Value.(starlark.String)
 		if !ok || len(name) == 0 || len(name) > 1024 {
-			return "", nil, ask, "key-error"
+			return "", false, "key-error"
 		}
-		return "key:" + hashText(e.Raw.Key) + ":" + string(name), e, ask, ""
+		return "key:" + hashText(e.Raw.Key) + ":" + string(name), true, ""
 	}
-	return "", nil, ask, ""
+	return "", false, ""
 }
-
-// keeper says why an answer to q may not be kept, or "": the fixed rules,
-// and over them the store of the entry that covers q.
-func keeper(by *Entry, q proxy.Req, ask *proxy.Asking) func(*http.Response) string {
-	return func(resp *http.Response) string {
-		why := storable(resp)
-		if by.store == nil || (why != "" && !storeMayKeep[why]) {
-			return why
-		}
-		st := &starlib.Once{Name: "out.store"}
-		out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"store": st.Builtin()})
-		err := by.store.Run(starlark.StringDict{"req": proxy.ReqValue(q), "resp": proxy.RespValue(resp.StatusCode, resp.Header), "re": starlib.Re, "out": out}, ask.Budget())
-		if err != nil {
-			return "store-error"
-		}
-		if !st.Called {
-			return why // nothing said: the fixed rules
-		}
-		keep, ok := st.Value.(starlark.Bool)
-		switch {
-		case !ok:
-			return "store-error"
-		case !bool(keep):
-			return "store"
-		}
-		return ""
-	}
-}
-
-// storeMayKeep are the fixed rules an entry's store may keep an answer past.
-// a status, a trailer and a body cut short are not: only a whole 200 is kept.
-var storeMayKeep = map[string]bool{"set-cookie": true, "no-store": true, "vary": true}
 
 func hashText(s string) string {
 	sum := sha256.Sum256([]byte(s))
@@ -630,9 +553,6 @@ func defaultKey(q proxy.Req, u *url.URL) string {
 
 func hostPort(u *url.URL) (string, uint16) {
 	port := uint16(80)
-	if u.Scheme == "https" {
-		port = 443
-	}
 	if p := u.Port(); p != "" {
 		if n, err := strconv.ParseUint(p, 10, 16); err == nil {
 			port = uint16(n)
@@ -790,10 +710,6 @@ func storable(resp *http.Response) string {
 	return ""
 }
 
-// helloWait is how long a client on a terminated port may wait before it
-// speaks, and still be taken for tls.
-const helloWait = 2 * time.Second
-
 // fetchIdle is how long a shared fetch's origin may be silent.
 var fetchIdle = time.Minute
 
@@ -805,7 +721,7 @@ var clientStall = 30 * time.Second
 // they arrive and puts the object in place before it sends the last of them:
 // a request never has the whole object while the directory has not
 // (docs/spec/fizz/cache_hold.fizz).
-func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func(), stale *Object, had bool, keep func(*http.Response) string) {
+func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func(), stale *Object, had bool) {
 	start := time.Now()
 	// the fetch is the waiting requests' too: its first asker going away
 	// does not end it. an origin silent for fetchIdle, for its head or
@@ -836,13 +752,13 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		switch resp.StatusCode {
 		case http.StatusNotModified:
 			resp.Body.Close()
-			if why := keep(&http.Response{StatusCode: http.StatusOK, Header: resp.Header}); why != "" {
+			if why := storable(&http.Response{StatusCode: http.StatusOK, Header: resp.Header}); why != "" {
 				// a 304 saying what would keep a 200 out: the object goes,
 				// and the request is made again as any miss.
 				stale.Close()
 				_ = s.store.Remove(key)
 				idle.Stop()
-				s.fetchAndStore(w, req, sc, key, line, release, nil, false, keep)
+				s.fetchAndStore(w, req, sc, key, line, release, nil, false)
 				return
 			}
 			obj, err := s.store.Remark(key, s.cfg.Mark, stale)
@@ -858,19 +774,18 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		}
 		stale.Close()
 	}
-	why := keep(resp)
 	if had {
 		// an earlier run's object, checked or fetched plain: one its origin
 		// withdrew, or no longer lets be kept, goes, so no later 304 brings
 		// it back.
 		switch {
 		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone,
-			resp.StatusCode == http.StatusOK && why != "":
+			resp.StatusCode == http.StatusOK && storable(resp) != "":
 			_ = s.store.Remove(key)
 		}
 	}
 	header := endToEnd(resp.Header)
-	if why != "" {
+	if why := storable(resp); why != "" {
 		line.Result, line.Reason = "bypass", why
 		release() // the waiters ask for themselves: no need to wait on this body
 		idle.Stop()
@@ -934,14 +849,7 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		panic(http.ErrAbortHandler)
 	}
 	fetchMS := time.Since(start).Milliseconds()
-	// a cookie is its first asker's alone: an entry's store may keep the
-	// answer, never the cookie for the next one.
-	kept := header
-	if len(kept.Values("Set-Cookie")) > 0 {
-		kept = kept.Clone()
-		kept.Del("Set-Cookie")
-	}
-	put, err := ow.Commit(Head{Status: resp.StatusCode, Header: kept, URL: req.URL.String(),
+	put, err := ow.Commit(Head{Status: resp.StatusCode, Header: header, URL: req.URL.String(),
 		Stored: time.Now(), FetchMS: fetchMS, Mark: s.cfg.Mark})
 	if err != nil {
 		s.diskFull()
@@ -1009,26 +917,6 @@ func (s *Server) diskFull() {
 // Size is how much the store holds.
 func (s *Server) Size() int64 { return s.store.Size() }
 
-// terminates says whether the scope terminates host's tls on port: some url
-// entry of its names the host there.
-func (sc *scope) terminates(host string, port uint16) bool {
-	for _, e := range sc.entries {
-		if e.e.URL() && e.e.Covers(host, port) {
-			return true
-		}
-	}
-	return false
-}
-
-func (sc *scope) terminatesAny() bool {
-	for _, e := range sc.entries {
-		if e.e.URL() {
-			return true
-		}
-	}
-	return false
-}
-
 // splitHostPort splits a CONNECT target or a Host: 443 when no port is
 // written, and not ok for a port that is not one.
 func splitHostPort(hp string) (string, uint16, bool) {
@@ -1044,138 +932,6 @@ func splitHostPort(hp string) (string, uint16, bool) {
 		return "", 0, false
 	}
 	return h, uint16(n), true
-}
-
-// terminate answers a CONNECT to a host a url entry names: a leaf from the
-// cache's CA for that host, and each request on the connection served as a
-// plain one is, under https. a client whose first bytes are not tls is piped
-// to the origin untouched, as what the cache does not read it does not keep.
-func (s *Server) terminate(w http.ResponseWriter, req *http.Request, sc *scope, label, host string, port uint16) {
-	hj, ok := w.(http.Hijacker)
-	if !ok {
-		http.Error(w, "no tunnel here", http.StatusInternalServerError)
-		return
-	}
-	raw, rw, err := hj.Hijack()
-	if err != nil {
-		return
-	}
-	if _, err := raw.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
-		raw.Close()
-		return
-	}
-	br := rw.Reader
-	// a tls client speaks first, at once. one that says nothing for a while
-	// waits on its server (smtp, ssh) and is piped.
-	_ = raw.SetReadDeadline(time.Now().Add(s.hello))
-	first, err := br.Peek(3)
-	_ = raw.SetReadDeadline(time.Time{})
-	var ne net.Error
-	// a client that sent a byte or two and half-closed is piped too.
-	if err != nil && !(errors.As(err, &ne) && ne.Timeout()) && !(errors.Is(err, io.EOF) && len(first) > 0) {
-		raw.Close()
-		return
-	}
-	conn := proxy.BufConn(raw, br)
-	if err != nil || first[0] != 0x16 || first[1] != 0x03 || first[2] > 0x04 { // no tls handshake record: piped as it is
-		// the request's context ended at the hijack.
-		s.pipe(context.WithoutCancel(req.Context()), conn, sc, net.JoinHostPort(host, strconv.Itoa(int(port))))
-		return
-	}
-	want, err := proxy.NormalizeHost(host)
-	if err != nil {
-		raw.Close()
-		return
-	}
-	tconn := tls.Server(conn, &tls.Config{
-		GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if chi.ServerName != "" {
-				if got, err := proxy.NormalizeHost(chi.ServerName); err != nil || got != want {
-					return nil, errors.New("sni does not name the CONNECT host")
-				}
-			}
-			return s.signer.Leaf(want)
-		},
-		NextProtos: []string{"http/1.1"},
-	})
-	_ = raw.SetDeadline(time.Now().Add(30 * time.Second))
-	if err := tconn.Handshake(); err != nil {
-		tconn.Close()
-		return
-	}
-	_ = raw.SetDeadline(time.Time{})
-	proxy.ServeConn(tconn, 2*time.Minute, http.HandlerFunc(func(w http.ResponseWriter, inner *http.Request) {
-		// every request names the host and port its connection was opened
-		// for.
-		ih, ip, ok := splitHostPort(inner.Host)
-		if n, err := proxy.NormalizeHost(ih); !ok || err != nil || n != want || ip != port {
-			http.Error(w, "the request names another host than its connection", http.StatusMisdirectedRequest)
-			return
-		}
-		inner.URL.Scheme, inner.URL.Host = "https", net.JoinHostPort(host, strconv.Itoa(int(port)))
-		if port == 443 {
-			inner.URL.Host = strings.TrimSuffix(inner.URL.Host, ":443")
-		}
-		inner.Host = inner.URL.Host
-		s.serve(w, inner, sc, label, "https")
-	}), s.track)
-}
-
-// track keeps a terminated connection's server, for Shutdown to drain. none
-// is taken once Shutdown began.
-func (s *Server) track(srv *http.Server) (bool, func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closing {
-		return false, nil
-	}
-	if s.sessions == nil {
-		s.sessions = map[*http.Server]struct{}{}
-	}
-	s.sessions[srv] = struct{}{}
-	return true, func() {
-		s.mu.Lock()
-		delete(s.sessions, srv)
-		s.mu.Unlock()
-	}
-}
-
-// Shutdown drains the terminated connections, which the outer server let go
-// of at their hijack: idle ones close, and requests in flight finish, until
-// ctx ends.
-func (s *Server) Shutdown(ctx context.Context) error {
-	s.mu.Lock()
-	s.closing = true
-	srvs := make([]*http.Server, 0, len(s.sessions))
-	for srv := range s.sessions {
-		srvs = append(srvs, srv)
-	}
-	s.mu.Unlock()
-	errs := make(chan error, len(srvs))
-	for _, srv := range srvs {
-		go func() { errs <- srv.Shutdown(ctx) }()
-	}
-	var err error
-	for range srvs {
-		err = errors.Join(err, <-errs)
-	}
-	return err
-}
-
-// pipe copies a connection the cache does not read to target and back.
-func (s *Server) pipe(ctx context.Context, conn net.Conn, sc *scope, target string) {
-	up, err := sc.up.Dial(ctx, "tcp", target)
-	if err != nil {
-		conn.Close()
-		return
-	}
-	done := make(chan struct{}, 2)
-	go func() { io.Copy(up, conn); closeWrite(up); done <- struct{}{} }()
-	go func() { io.Copy(conn, up); closeWrite(conn); done <- struct{}{} }()
-	<-done
-	<-done
-	conn.Close()
-	up.Close()
 }
 
 func (s *Server) closeProbe() {

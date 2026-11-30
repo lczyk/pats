@@ -11,12 +11,12 @@ import (
 // is revoked.
 var ErrRevoked = errors.New("upstream certificate is revoked (stapled ocsp)")
 
-// CheckStaple is the upstream tls.Config's VerifyConnection: it runs after
+// checkStaple is the upstream tls.Config's VerifyConnection: it runs after
 // chain verification, on resumed sessions too (VerifyPeerCertificate does
 // not), and refuses a connection whose stapled ocsp response says revoked. no
 // staple, or one that does not parse, passes: revocation infrastructure never
 // fails a run, and the audit marks such a request unchecked.
-func CheckStaple(cs tls.ConnectionState) error {
+func checkStaple(cs tls.ConnectionState) error {
 	if stapleStatus(cs) == "revoked" {
 		return ErrRevoked
 	}
