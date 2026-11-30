@@ -48,6 +48,10 @@ func (o *etagOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(o.status)
 		return
 	}
+	if o.etag == "" {
+		io.WriteString(w, o.body)
+		return
+	}
 	w.Header().Set("Etag", o.etag)
 	if r.Header.Get("If-None-Match") == o.etag {
 		w.WriteHeader(http.StatusNotModified)
@@ -249,4 +253,32 @@ func TestStoreRefusesAnOpenSubdir(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "tmp"), 0o700))
 	require.NoError(t, os.Chmod(filepath.Join(dir, "tmp"), 0o777))
 	assert.Error(t, (&Store{Dir: dir}).Open(false), "writable by others")
+}
+
+func TestRefetchWithdrawnRemoves(t *testing.T) {
+	o := &etagOrigin{body: "v1"} // no validator: the next run fetches plain
+	srv := httptest.NewServer(o)
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+	dir := t.TempDir()
+	u := srv.URL + "/f"
+
+	lb, c := shared(t, dir, "run1", host)
+	get(t, c, u, nil)
+	assert.EqualArrays(t, results(lb.lines(t)), []string{"miss"})
+
+	o.mu.Lock()
+	o.status = http.StatusGone
+	o.mu.Unlock()
+	lb, c = shared(t, dir, "run2", host)
+	code, _ := get(t, c, u, nil)
+	assert.Equal(t, code, http.StatusGone)
+	n := 0
+	filepath.WalkDir(filepath.Join(dir, "o"), func(_ string, d os.DirEntry, _ error) error {
+		if d != nil && d.Type().IsRegular() {
+			n++
+		}
+		return nil
+	})
+	assert.Equal(t, n, 0)
 }
