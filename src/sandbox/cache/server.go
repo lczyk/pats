@@ -375,8 +375,8 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 		s.record(line)
 	}
 
-	key, covered, why := s.walk(sc, q, req.URL)
-	if !covered {
+	key, by, ask, why := s.walk(sc, q, req.URL)
+	if by == nil {
 		if why != "" {
 			line.Result, line.Reason = "bypass", why
 			defer finish()
@@ -512,7 +512,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 				s.pass(w, req, sc, &line)
 				return
 			}
-			s.fetchAndStore(w, req, sc, key, &line, release, stale, had)
+			s.fetchAndStore(w, req, sc, key, &line, release, stale, had, keeper(by, q, ask))
 			if had && line.Result == "miss" {
 				line.Result = "replaced" // an earlier run's object, fetched again
 			}
@@ -545,36 +545,70 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 }
 
 // walk asks the scope's entries in order: the first that covers the request
-// names its key. why is a failure that ended the walk.
-func (s *Server) walk(sc *scope, q proxy.Req, u *url.URL) (key string, covered bool, why string) {
-	ask := proxy.NewAsking()
-	for _, e := range sc.entries {
+// names its key, and is by. why is a failure that ended the walk. ask is the
+// request's budget, for what by is asked later.
+func (s *Server) walk(sc *scope, q proxy.Req, u *url.URL) (key string, by *Entry, ask *proxy.Asking, why string) {
+	ask = proxy.NewAsking()
+	for i := range sc.entries {
+		e := &sc.entries[i]
 		ok, werr := e.e.AdmitsWith(q, ask)
 		if werr != "" {
-			return "", false, "when-error"
+			return "", nil, ask, "when-error"
 		}
 		if !ok {
 			continue
 		}
 		if e.key == nil {
-			return defaultKey(q, u), true, ""
+			return defaultKey(q, u), e, ask, ""
 		}
 		k := &starlib.Once{Name: "out.key"}
 		out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"key": k.Builtin()})
 		if err := e.key.Run(starlark.StringDict{"req": proxy.ReqValue(q), "re": starlib.Re, "out": out}, ask.Budget()); err != nil {
-			return "", false, "key-error"
+			return "", nil, ask, "key-error"
 		}
 		if !k.Called {
 			continue // not this one
 		}
 		name, ok := k.Value.(starlark.String)
 		if !ok || len(name) == 0 || len(name) > 1024 {
-			return "", false, "key-error"
+			return "", nil, ask, "key-error"
 		}
-		return "key:" + hashText(e.Raw.Key) + ":" + string(name), true, ""
+		return "key:" + hashText(e.Raw.Key) + ":" + string(name), e, ask, ""
 	}
-	return "", false, ""
+	return "", nil, ask, ""
 }
+
+// keeper says why an answer to q may not be kept, or "": the fixed rules,
+// and over them the store of the entry that covers q.
+func keeper(by *Entry, q proxy.Req, ask *proxy.Asking) func(*http.Response) string {
+	return func(resp *http.Response) string {
+		why := storable(resp)
+		if by.store == nil || (why != "" && !storeMayKeep[why]) {
+			return why
+		}
+		st := &starlib.Once{Name: "out.store"}
+		out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"store": st.Builtin()})
+		err := by.store.Run(starlark.StringDict{"req": proxy.ReqValue(q), "resp": proxy.RespValue(resp.StatusCode, resp.Header), "re": starlib.Re, "out": out}, ask.Budget())
+		if err != nil {
+			return "store-error"
+		}
+		if !st.Called {
+			return why // nothing said: the fixed rules
+		}
+		keep, ok := st.Value.(starlark.Bool)
+		switch {
+		case !ok:
+			return "store-error"
+		case !bool(keep):
+			return "store"
+		}
+		return ""
+	}
+}
+
+// storeMayKeep are the fixed rules an entry's store may keep an answer past.
+// a status, a trailer and a body cut short are not: only a whole 200 is kept.
+var storeMayKeep = map[string]bool{"set-cookie": true, "no-store": true, "vary": true}
 
 func hashText(s string) string {
 	sum := sha256.Sum256([]byte(s))
@@ -771,7 +805,7 @@ var clientStall = 30 * time.Second
 // they arrive and puts the object in place before it sends the last of them:
 // a request never has the whole object while the directory has not
 // (docs/spec/fizz/cache_hold.fizz).
-func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func(), stale *Object, had bool) {
+func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func(), stale *Object, had bool, keep func(*http.Response) string) {
 	start := time.Now()
 	// the fetch is the waiting requests' too: its first asker going away
 	// does not end it. an origin silent for fetchIdle, for its head or
@@ -802,13 +836,13 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		switch resp.StatusCode {
 		case http.StatusNotModified:
 			resp.Body.Close()
-			if why := storable(&http.Response{StatusCode: http.StatusOK, Header: resp.Header}); why != "" {
+			if why := keep(&http.Response{StatusCode: http.StatusOK, Header: resp.Header}); why != "" {
 				// a 304 saying what would keep a 200 out: the object goes,
 				// and the request is made again as any miss.
 				stale.Close()
 				_ = s.store.Remove(key)
 				idle.Stop()
-				s.fetchAndStore(w, req, sc, key, line, release, nil, false)
+				s.fetchAndStore(w, req, sc, key, line, release, nil, false, keep)
 				return
 			}
 			obj, err := s.store.Remark(key, s.cfg.Mark, stale)
@@ -824,18 +858,19 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		}
 		stale.Close()
 	}
+	why := keep(resp)
 	if had {
 		// an earlier run's object, checked or fetched plain: one its origin
 		// withdrew, or no longer lets be kept, goes, so no later 304 brings
 		// it back.
 		switch {
 		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone,
-			resp.StatusCode == http.StatusOK && storable(resp) != "":
+			resp.StatusCode == http.StatusOK && why != "":
 			_ = s.store.Remove(key)
 		}
 	}
 	header := endToEnd(resp.Header)
-	if why := storable(resp); why != "" {
+	if why != "" {
 		line.Result, line.Reason = "bypass", why
 		release() // the waiters ask for themselves: no need to wait on this body
 		idle.Stop()
@@ -899,7 +934,14 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		panic(http.ErrAbortHandler)
 	}
 	fetchMS := time.Since(start).Milliseconds()
-	put, err := ow.Commit(Head{Status: resp.StatusCode, Header: header, URL: req.URL.String(),
+	// a cookie is its first asker's alone: an entry's store may keep the
+	// answer, never the cookie for the next one.
+	kept := header
+	if len(kept.Values("Set-Cookie")) > 0 {
+		kept = kept.Clone()
+		kept.Del("Set-Cookie")
+	}
+	put, err := ow.Commit(Head{Status: resp.StatusCode, Header: kept, URL: req.URL.String(),
 		Stored: time.Now(), FetchMS: fetchMS, Mark: s.cfg.Mark})
 	if err != nil {
 		s.diskFull()
