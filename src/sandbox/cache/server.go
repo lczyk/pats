@@ -547,9 +547,8 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 // walk asks the scope's entries in order: the first that covers the request
 // names its key. why is a failure that ended the walk.
 func (s *Server) walk(sc *scope, q proxy.Req, u *url.URL) (key string, covered bool, why string) {
-	ask := proxy.NewAsking()
 	for _, e := range sc.entries {
-		ok, werr := e.e.AdmitsWith(q, ask)
+		ok, werr := e.e.Admits(q)
 		if werr != "" {
 			return "", false, "when-error"
 		}
@@ -561,7 +560,7 @@ func (s *Server) walk(sc *scope, q proxy.Req, u *url.URL) (key string, covered b
 		}
 		k := &starlib.Once{Name: "out.key"}
 		out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"key": k.Builtin()})
-		if err := e.key.Run(starlark.StringDict{"req": proxy.ReqValue(q), "re": starlib.Re, "out": out}, ask.Budget()); err != nil {
+		if err := e.key.Run(starlark.StringDict{"req": proxy.ReqValue(q), "re": starlib.Re, "out": out}, nil); err != nil {
 			return "", false, "key-error"
 		}
 		if !k.Called {

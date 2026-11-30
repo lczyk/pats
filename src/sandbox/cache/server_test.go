@@ -17,6 +17,7 @@ import (
 
 	"github.com/lczyk/assert"
 	"github.com/lczyk/assert/require"
+	"gopkg.in/yaml.v3"
 )
 
 type origin struct {
@@ -285,12 +286,12 @@ func TestEntriesAtLoad(t *testing.T) {
 	}
 	_, err := RawEntry{Match: "a.test", Key: "nothere"}.Parse()
 	assert.Error(t, err, "undefined")
-	_, err = RawEntry{Match: "a.test/**", When: "out.match(True)"}.Parse()
-	assert.NoError(t, err)
-	_, err = RawEntry{Match: "a.test", When: "out.match(True)"}.Parse()
-	assert.Error(t, err, "url entry")
 	_, err = RawEntry{Match: "a.test/**"}.Parse()
 	assert.NoError(t, err)
+	// an egress entry's when is no part of a cache entry.
+	var es []RawEntry
+	err = yaml.Unmarshal([]byte("- match: 'a.test/**'\n  when: out.match(True)\n"), &es)
+	assert.Error(t, err, "unknown field")
 }
 
 func TestKeyErrors(t *testing.T) {

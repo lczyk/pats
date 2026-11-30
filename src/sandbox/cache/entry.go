@@ -19,22 +19,20 @@ import (
 )
 
 // RawEntry is one entry of a `cache:` list as a config writes it: a line, or
-// a mapping of match and any of except, when and key.
+// a mapping of match and any of except and key.
 type RawEntry struct {
 	Match  string
 	Except []string
-	When   string
 	Key    string
 }
 
 type rawMapping struct {
 	Match  string   `yaml:"match" json:"match"`
 	Except []string `yaml:"except,omitempty" json:"except,omitempty"`
-	When   string   `yaml:"when,omitempty" json:"when,omitempty"`
 	Key    string   `yaml:"key,omitempty" json:"key,omitempty"`
 }
 
-func (r RawEntry) plain() bool { return len(r.Except) == 0 && r.When == "" && r.Key == "" }
+func (r RawEntry) plain() bool { return len(r.Except) == 0 && r.Key == "" }
 
 func (r RawEntry) MarshalYAML() (any, error) {
 	if r.plain() {
@@ -52,7 +50,7 @@ func (r RawEntry) MarshalJSON() ([]byte, error) {
 
 // Same reports whether two entries are written alike.
 func (r RawEntry) Same(o RawEntry) bool {
-	if r.Match != o.Match || r.When != o.When || r.Key != o.Key || len(r.Except) != len(o.Except) {
+	if r.Match != o.Match || r.Key != o.Key || len(r.Except) != len(o.Except) {
 		return false
 	}
 	for i := range r.Except {
@@ -90,8 +88,6 @@ func (r *RawEntry) UnmarshalYAML(node *yaml.Node) error {
 			switch k.Value {
 			case "match":
 				m.Match, err = str()
-			case "when":
-				m.When, err = str()
 			case "key":
 				m.Key, err = str()
 			case "except":
@@ -105,7 +101,7 @@ func (r *RawEntry) UnmarshalYAML(node *yaml.Node) error {
 					m.Except = append(m.Except, item.Value)
 				}
 			default:
-				return fmt.Errorf("line %d: unknown field %q in a cache entry (it takes match, except, when and key)", k.Line, k.Value)
+				return fmt.Errorf("line %d: unknown field %q in a cache entry (it takes match, except and key)", k.Line, k.Value)
 			}
 			if err != nil {
 				return err
@@ -120,7 +116,7 @@ func (r *RawEntry) UnmarshalYAML(node *yaml.Node) error {
 		*r = m
 		return nil
 	}
-	return fmt.Errorf("line %d: a cache entry is a line, or a mapping of match, except, when and key", node.Line)
+	return fmt.Errorf("line %d: a cache entry is a line, or a mapping of match, except and key", node.Line)
 }
 
 func (r *RawEntry) UnmarshalJSON(data []byte) error {
@@ -157,7 +153,7 @@ type Entry struct {
 // of its path matches. what this step of the cache leaves out is refused by
 // name.
 func (r RawEntry) Parse() (Entry, error) {
-	e, err := proxy.ParseRawEntry(proxy.RawEntry{Match: r.Match, Except: r.Except, When: r.When}, false)
+	e, err := proxy.ParseRawEntry(proxy.RawEntry{Match: r.Match, Except: r.Except}, false)
 	if err != nil {
 		return Entry{}, err
 	}
