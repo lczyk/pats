@@ -127,16 +127,13 @@ func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPai
 	}
 	rc := &runCache{secret: secret, byPlace: map[string]*sandbox.CacheService{}, placeOf: placeOf, machine: mp, log: newCacheLog(), dir: dir, lg: lg}
 	if dir != "" {
-		// the invocation's lock, then what a killed cache left.
+		// the invocation's lock. what a killed cache left in tmp/ is the
+		// first cache's to clean, once none of an earlier invocation serves.
 		unlock, err := lockCacheDir(dir)
 		if err != nil {
 			return nil, err
 		}
 		rc.unlock = unlock
-		if err := cache.Clean(dir); err != nil {
-			rc.stop()
-			return nil, fmt.Errorf("cache dir %s: %w", dir, err)
-		}
 	}
 	for i, key := range order {
 		sb := places[key]
@@ -164,6 +161,7 @@ func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPai
 			// two places on one directory: the first holds a probe the
 			// others must be refused, or their mounts share no lock.
 			configs[key].Hello = "hello-" + id
+			configs[key].Lead = i == 0
 			if len(order) > 1 {
 				if i == 0 {
 					configs[key].ProbeHold = "probe-" + mark

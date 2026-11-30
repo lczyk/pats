@@ -50,8 +50,12 @@ type Config struct {
 	Mark string `json:"mark"`
 	// Shared says the store outlives the run and other caches of the
 	// invocation use it too (--cache-dir): a key is held against them while
-	// it is fetched or checked, and tmp/ is pats's to clean.
+	// it is fetched or checked, and tmp/ is the lead's to clean.
 	Shared bool `json:"shared,omitempty"`
+	// Lead is the invocation's first cache on a shared store: it is refused
+	// while a cache of an earlier invocation still serves from it, and then
+	// cleans tmp/. every cache of a shared store holds serving for its life.
+	Lead bool `json:"lead,omitempty"`
 	// ProbeHold names a file under the store's tmp/ the first cache of a
 	// shared store takes a hold on and keeps; Probe one each other cache must
 	// be refused, or the two mounts carry no lock between them.
@@ -98,14 +102,15 @@ type scope struct {
 
 // Server is the cache.
 type Server struct {
-	cfg    Config
-	signer *proxy.Signer // nil: no CA, no host terminated
-	hello  time.Duration // helloWait, but for a test
-	probe  *os.File      // the probe hold, for the first cache of a shared store
-	scopes map[string]*scope
-	store  *Store
-	log    io.Writer
-	logMu  sync.Mutex
+	cfg     Config
+	signer  *proxy.Signer // nil: no CA, no host terminated
+	hello   time.Duration // helloWait, but for a test
+	probe   *os.File      // the probe hold, for the first cache of a shared store
+	serving *os.File      // the hold on serving, for every cache of a shared store
+	scopes  map[string]*scope
+	store   *Store
+	log     io.Writer
+	logMu   sync.Mutex
 
 	mu       sync.Mutex
 	inflight map[string]*fetch
@@ -169,9 +174,17 @@ func New(cfg Config, dir string, chain *proxy.Chain, log io.Writer) (*Server, er
 	if err := s.store.Open(!cfg.Shared); err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
+	if cfg.Shared {
+		f, err := s.store.Serving(cfg.Lead)
+		if err != nil {
+			return nil, err
+		}
+		s.serving = f
+	}
 	if cfg.ProbeHold != "" {
 		f, err := s.store.HoldProbe(cfg.ProbeHold)
 		if err != nil {
+			s.closeProbe()
 			return nil, err
 		}
 		s.probe = f // kept open: the hold lasts as long as the cache
@@ -1105,5 +1118,8 @@ func (s *Server) pipe(ctx context.Context, conn net.Conn, sc *scope, target stri
 func (s *Server) closeProbe() {
 	if s.probe != nil {
 		s.probe.Close()
+	}
+	if s.serving != nil {
+		s.serving.Close()
 	}
 }

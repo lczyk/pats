@@ -60,7 +60,7 @@ func (s *Store) tmpDir() string { return filepath.Join(s.Dir, "tmp") }
 // Open makes the store's directories. clean empties tmp/ of what a killed
 // cache left, regular files only, no link followed: only for a store no other
 // cache shares, since a shared one's tmp/ holds the others' fetches and holds
-// and is cleaned once by pats, under the directory's lock (Clean).
+// and is cleaned once by the lead (Serving).
 func (s *Store) Open(clean bool) error {
 	for _, d := range []string{s.tmpDir(), filepath.Join(s.Dir, "o")} {
 		if err := realDir(d); err != nil {
@@ -138,6 +138,42 @@ func (s *Store) Hold(key string) (release func(), err error) {
 		return nil, err
 	}
 	return func() { f.Close() }, nil
+}
+
+// ErrStillServing is a shared store a cache of an earlier invocation still
+// serves from: a pats that was killed, whose caches outlived it.
+var ErrStillServing = errors.New("a cache of an earlier pats command still serves from this directory: stop it (docker ps, lxc list) first")
+
+// Serving takes the hold every cache of a shared store keeps on its
+// serving file. the lead takes it alone first, which a live cache refuses,
+// cleans tmp/ and then shares it.
+func (s *Store) Serving(lead bool) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(s.Dir, "serving"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("serving: %w", err)
+	}
+	how := syscall.LOCK_SH
+	if lead {
+		how = syscall.LOCK_EX
+	}
+	if err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrStillServing
+		}
+		return nil, fmt.Errorf("serving: %w", err)
+	}
+	if lead {
+		if err := Clean(s.Dir); err != nil {
+			f.Close()
+			return nil, err
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("serving: %w", err)
+		}
+	}
+	return f, nil
 }
 
 // ErrProbeTaken is a probe hold this cache could take though another cache
