@@ -121,7 +121,7 @@ func New(cfg Config, dir string, chain *proxy.Chain, log io.Writer) (*Server, er
 			return nil, fmt.Errorf("ca: %w", err)
 		}
 	}
-	var tlsConf *tls.Config
+	tlsConf := &tls.Config{VerifyConnection: proxy.CheckStaple}
 	if cfg.Roots != "" {
 		pool, err := x509.SystemCertPool()
 		if err != nil || pool == nil {
@@ -130,7 +130,7 @@ func New(cfg Config, dir string, chain *proxy.Chain, log io.Writer) (*Server, er
 		if !pool.AppendCertsFromPEM([]byte(cfg.Roots)) {
 			return nil, errors.New("roots: no certificates")
 		}
-		tlsConf = &tls.Config{RootCAs: pool}
+		tlsConf.RootCAs = pool
 	}
 	for name, p := range cfg.Policies {
 		es, err := ParseList(p.Entries)
@@ -846,7 +846,8 @@ func (s *Server) terminate(w http.ResponseWriter, req *http.Request, sc *scope, 
 	first, err := br.Peek(3)
 	_ = raw.SetReadDeadline(time.Time{})
 	var ne net.Error
-	if err != nil && !(errors.As(err, &ne) && ne.Timeout()) {
+	// a client that sent a byte or two and half-closed is piped too.
+	if err != nil && !(errors.As(err, &ne) && ne.Timeout()) && !(errors.Is(err, io.EOF) && len(first) > 0) {
 		raw.Close()
 		return
 	}

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -111,6 +112,7 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 		img, _ = ProxyImage("")
 	}
 	var logs *follower
+	var roots string
 	stop := func() {
 		// SIGTERM first, so the cache serves out what is in flight and its
 		// log lines reach the follower; then whatever is left goes.
@@ -122,6 +124,9 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 			logs.stop(c.p.clock, c.p.t.followerGrace)
 		}
 		RemoveTemp(store)
+		if roots != "" {
+			_ = RemoveTemp(roots)
+		}
 	}
 	args := []string{"run", "-d", "--rm", "--name", name, "--network", c.defaultNetwork(),
 		"--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
@@ -146,12 +151,26 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 		"PATS_CACHE_CONFIG":  cs.Config,
 		"PATS_CACHE_CA_CERT": cs.CACert,
 		"PATS_CACHE_CA_KEY":  cs.CAKey,
-		"PATS_CACHE_ROOTS":   string(c.o.Machine.trust()),
 		"PATS_CACHE_LISTEN":  ":" + cachePort,
 		"PATS_CACHE_STORE":   "/store",
 		// never another pair's sidecar or agent, whatever a scope reaches.
 		"PATS_CACHE_REFUSE": pool.String(),
 	})
+	if t := c.o.Machine.trust(); len(t) > 0 {
+		// a file, as a whole bundle overruns the env's size for one value.
+		dir, err := c.p.mkTemp(namePrefix + "cache-roots-")
+		if err != nil {
+			stop()
+			return nil, err
+		}
+		roots = dir
+		if err := os.WriteFile(filepath.Join(dir, "roots.pem"), t, 0o644); err != nil {
+			stop()
+			return nil, err
+		}
+		args = append(args, "-v", dir+":/roots:ro")
+		env["PATS_CACHE_ROOTS"] = "/roots/roots.pem"
+	}
 	flags, r := envFlags(c.r, "-e", env)
 	args = append(args, flags...)
 	args = append(args, img, "cache", "run")
@@ -186,6 +205,9 @@ func (c *container) StartCache(ctx context.Context, cs CacheStart) (*CacheServic
 // lxdCacheStore is the cache's store in its instance: the run's own, gone
 // with the instance.
 const lxdCacheStore = "/var/lib/pats-cache"
+
+// lxdCacheRoots is where the machine's trust bundle is pushed for the cache.
+const lxdCacheRoots = "/var/lib/pats-cache-roots.pem"
 
 // StartCache runs the place's cache in an instance of the proxy image on the
 // shared uplink, where each pair's proxy has its second nic, as the proxy
@@ -275,11 +297,26 @@ func (l *lxd) StartCache(ctx context.Context, cs CacheStart) (*CacheService, err
 		"PATS_CACHE_CONFIG":  cs.Config,
 		"PATS_CACHE_CA_CERT": cs.CACert,
 		"PATS_CACHE_CA_KEY":  cs.CAKey,
-		"PATS_CACHE_ROOTS":   string(l.o.Machine.trust()),
 		"PATS_CACHE_LISTEN":  net.JoinHostPort(ip.String(), cachePort),
 		"PATS_CACHE_STORE":   lxdCacheStore,
 		"PATS_CACHE_REFUSE":  pool.String(),
 	})
+	if t := l.o.Machine.trust(); len(t) > 0 {
+		f, err := os.CreateTemp("", "pats-cache-roots-")
+		if err == nil {
+			_, err = f.Write(t)
+			f.Close()
+			if err == nil {
+				err = p.Push(ctx, f.Name(), lxdCacheRoots)
+			}
+			os.Remove(f.Name())
+		}
+		if err != nil {
+			stop()
+			return nil, fmt.Errorf("cache: roots: %w", err)
+		}
+		env["PATS_CACHE_ROOTS"] = lxdCacheRoots
+	}
 	log := cs.Log
 	if log == nil {
 		log = io.Discard

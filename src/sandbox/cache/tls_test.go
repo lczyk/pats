@@ -139,3 +139,33 @@ func TestServerFirstIsPiped(t *testing.T) {
 	b, _ := io.ReadAll(c)
 	assert.That(t, strings.HasSuffix(string(b), "220 hello\r\n"), "got %q", b)
 }
+
+func TestHalfClosedShortClientIsPiped(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		b, _ := io.ReadAll(c)
+		fmt.Fprintf(c, "got %s", b)
+		c.Close()
+	}()
+	caCert, caKey, _ := testCA(t)
+	cfg := Config{CACert: caCert, CAKey: caKey,
+		Policies: map[string]Policy{"p": {Entries: []RawEntry{{Match: ln.Addr().String() + "/**"}}, AllowPrivate: true}}}
+	s, err := New(cfg, t.TempDir(), nil, nil)
+	require.NoError(t, err)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	c, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+	require.NoError(t, err)
+	defer c.Close()
+	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\nx", ln.Addr(), ln.Addr())
+	require.NoError(t, c.(*net.TCPConn).CloseWrite())
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	b, _ := io.ReadAll(c)
+	assert.That(t, strings.HasSuffix(string(b), "got x"), "got %q", b)
+}

@@ -72,7 +72,16 @@ func (c *CacheRunCommand) Execute(args []string) error {
 	}
 	o.Config.CACert = firstOf(c.CACert, os.Getenv("PATS_CACHE_CA_CERT"))
 	o.Config.CAKey = firstOf(c.CAKey, os.Getenv("PATS_CACHE_CA_KEY"))
-	o.Config.Roots = os.Getenv("PATS_CACHE_ROOTS")
+	if r := os.Getenv("PATS_CACHE_ROOTS"); r != "" {
+		if !strings.Contains(r, "-----BEGIN") {
+			b, err := os.ReadFile(r)
+			if err != nil {
+				return fmt.Errorf("PATS_CACHE_ROOTS: %w", err)
+			}
+			r = string(b)
+		}
+		o.Config.Roots = r
+	}
 	o.Listen = firstOf(c.Listen, os.Getenv("PATS_CACHE_LISTEN"))
 	if o.Listen == "" && c.Policy != "" {
 		// standalone, no token is asked for: this machine's alone unless
