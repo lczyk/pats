@@ -286,7 +286,9 @@ func TestEntriesAtLoad(t *testing.T) {
 	_, err := RawEntry{Match: "a.test", Key: "nothere"}.Parse()
 	assert.Error(t, err, "undefined")
 	_, err = RawEntry{Match: "a.test/**", When: "out.match(True)"}.Parse()
-	assert.Error(t, err, "not taken yet")
+	assert.NoError(t, err)
+	_, err = RawEntry{Match: "a.test", When: "out.match(True)"}.Parse()
+	assert.Error(t, err, "url entry")
 	_, err = RawEntry{Match: "a.test/**"}.Parse()
 	assert.NoError(t, err)
 }
