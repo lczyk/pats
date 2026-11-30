@@ -475,6 +475,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 			if obj, err := s.store.Get(key); err == nil {
 				had = true
 				if obj.Head.Mark == s.cfg.Mark {
+					release() // in place: no one need wait on this client
 					s.answer(w, req, obj, &line, "shared")
 					return
 				}
@@ -494,7 +495,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 				s.pass(w, req, sc, &line)
 				return
 			}
-			s.fetchAndStore(w, req, sc, key, &line, release, stale)
+			s.fetchAndStore(w, req, sc, key, &line, release, stale, had)
 			if had && line.Result == "miss" {
 				line.Result = "replaced" // an earlier run's object, fetched again
 			}
@@ -749,7 +750,7 @@ var clientStall = 30 * time.Second
 // they arrive and puts the object in place before it sends the last of them:
 // a request never has the whole object while the directory has not
 // (docs/spec/fizz/cache_hold.fizz).
-func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func(), stale *Object) {
+func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func(), stale *Object, had bool) {
 	start := time.Now()
 	// the fetch is the waiting requests' too: its first asker going away
 	// does not end it. an origin silent for fetchIdle, for its head or
@@ -782,7 +783,7 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 				stale.Close()
 				_ = s.store.Remove(key)
 				idle.Stop()
-				s.fetchAndStore(w, req, sc, key, line, release, nil)
+				s.fetchAndStore(w, req, sc, key, line, release, nil, false)
 				return
 			}
 			obj, err := s.store.Remark(key, s.cfg.Mark, stale)
@@ -795,16 +796,18 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 			release()
 			s.answer(w, req, obj, line, "checked")
 			return
-		case http.StatusNotFound, http.StatusGone:
-			_ = s.store.Remove(key) // withdrawn by its origin
-		case http.StatusOK:
-			if storable(resp) != "" {
-				// the origin no longer lets it be kept: a later 304 must
-				// not bring the old one back.
-				_ = s.store.Remove(key)
-			}
 		}
 		stale.Close()
+	}
+	if had {
+		// an earlier run's object, checked or fetched plain: one its origin
+		// withdrew, or no longer lets be kept, goes, so no later 304 brings
+		// it back.
+		switch {
+		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone,
+			resp.StatusCode == http.StatusOK && storable(resp) != "":
+			_ = s.store.Remove(key)
+		}
 	}
 	header := endToEnd(resp.Header)
 	if why := storable(resp); why != "" {

@@ -371,7 +371,7 @@ func writeCacheRecords(runDir string) {
 func (r *cacheRecord) add(ln cache.Line) {
 	r.Results[ln.Result]++
 	switch ln.Result {
-	case "hit", "shared":
+	case "hit", "shared", "checked":
 		r.Served += ln.Bytes
 	case "miss", "replaced", "bypass":
 		r.Fetched += ln.Bytes
