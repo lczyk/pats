@@ -196,7 +196,25 @@ func (p *Proxy) handleMitm(w http.ResponseWriter, req *http.Request, host string
 
 // ServeConn serves one connection as net/http serves any it accepts, http/1.1
 // only, idle bounding its silences: a terminated connection's requests.
-func ServeConn(c net.Conn, idle time.Duration, h http.Handler) { serveConn(c, idle, h) }
+// track, when set, is handed the connection's server before it serves, so a
+// shutdown can drain it, and the func it returns once it is done. a false from
+// track closes c unserved.
+func ServeConn(c net.Conn, idle time.Duration, h http.Handler, track func(*http.Server) (bool, func())) {
+	ln := &oneConn{conn: c, done: make(chan struct{})}
+	srv := connServer(ln, idle, h)
+	if track != nil {
+		ok, done := track(srv)
+		if !ok {
+			c.Close()
+			return
+		}
+		defer done()
+	}
+	_ = srv.Serve(ln)
+	if ln.conn != nil { // shut down before it was accepted
+		c.Close()
+	}
+}
 
 // BufConn is c read through r: bytes a client sent behind its CONNECT, which
 // the server's reader already holds.
@@ -212,9 +230,14 @@ const idleWait = 2 * time.Minute
 // silences.
 func serveConn(c net.Conn, idle time.Duration, h http.Handler) {
 	ln := &oneConn{conn: c, done: make(chan struct{})}
+	_ = connServer(ln, idle, h).Serve(ln)
+}
+
+// connServer is the server of ln's one connection.
+func connServer(ln *oneConn, idle time.Duration, h http.Handler) *http.Server {
 	h1 := new(http.Protocols)
 	h1.SetHTTP1(true)
-	srv := &http.Server{
+	return &http.Server{
 		Handler:   h,
 		Protocols: h1,
 		// "OPTIONS *" is a request like any other: decided, relayed, audited.
@@ -228,7 +251,6 @@ func serveConn(c net.Conn, idle time.Duration, h http.Handler) {
 			}
 		},
 	}
-	_ = srv.Serve(ln)
 }
 
 // oneConn is a listener of one connection: accepted once, and then nothing
