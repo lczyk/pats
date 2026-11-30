@@ -19,12 +19,13 @@ import (
 )
 
 // RawEntry is one entry of a `cache:` list as a config writes it: a line, or
-// a mapping of match and any of except, when and key.
+// a mapping of match and any of except, when, key and store.
 type RawEntry struct {
 	Match  string
 	Except []string
 	When   string
 	Key    string
+	Store  string
 }
 
 type rawMapping struct {
@@ -32,9 +33,12 @@ type rawMapping struct {
 	Except []string `yaml:"except,omitempty" json:"except,omitempty"`
 	When   string   `yaml:"when,omitempty" json:"when,omitempty"`
 	Key    string   `yaml:"key,omitempty" json:"key,omitempty"`
+	Store  string   `yaml:"store,omitempty" json:"store,omitempty"`
 }
 
-func (r RawEntry) plain() bool { return len(r.Except) == 0 && r.When == "" && r.Key == "" }
+func (r RawEntry) plain() bool {
+	return len(r.Except) == 0 && r.When == "" && r.Key == "" && r.Store == ""
+}
 
 func (r RawEntry) MarshalYAML() (any, error) {
 	if r.plain() {
@@ -52,7 +56,7 @@ func (r RawEntry) MarshalJSON() ([]byte, error) {
 
 // Same reports whether two entries are written alike.
 func (r RawEntry) Same(o RawEntry) bool {
-	if r.Match != o.Match || r.When != o.When || r.Key != o.Key || len(r.Except) != len(o.Except) {
+	if r.Match != o.Match || r.When != o.When || r.Key != o.Key || r.Store != o.Store || len(r.Except) != len(o.Except) {
 		return false
 	}
 	for i := range r.Except {
@@ -94,6 +98,8 @@ func (r *RawEntry) UnmarshalYAML(node *yaml.Node) error {
 				m.When, err = str()
 			case "key":
 				m.Key, err = str()
+			case "store":
+				m.Store, err = str()
 			case "except":
 				if v.Kind != yaml.SequenceNode || len(v.Content) == 0 {
 					return fmt.Errorf("line %d: except: want a list of one or more url parts", v.Line)
@@ -105,7 +111,7 @@ func (r *RawEntry) UnmarshalYAML(node *yaml.Node) error {
 					m.Except = append(m.Except, item.Value)
 				}
 			default:
-				return fmt.Errorf("line %d: unknown field %q in a cache entry (it takes match, except, when and key)", k.Line, k.Value)
+				return fmt.Errorf("line %d: unknown field %q in a cache entry (it takes match, except, when, key and store)", k.Line, k.Value)
 			}
 			if err != nil {
 				return err
@@ -120,7 +126,7 @@ func (r *RawEntry) UnmarshalYAML(node *yaml.Node) error {
 		*r = m
 		return nil
 	}
-	return fmt.Errorf("line %d: a cache entry is a line, or a mapping of match, except, when and key", node.Line)
+	return fmt.Errorf("line %d: a cache entry is a line, or a mapping of match, except, when, key and store", node.Line)
 }
 
 func (r *RawEntry) UnmarshalJSON(data []byte) error {
@@ -147,9 +153,10 @@ func (r *RawEntry) UnmarshalJSON(data []byte) error {
 
 // Entry is a parsed cache entry.
 type Entry struct {
-	Raw RawEntry
-	e   proxy.Entry
-	key *starlib.Script
+	Raw   RawEntry
+	e     proxy.Entry
+	key   *starlib.Script
+	store *starlib.Script
 }
 
 // Parse checks a cache entry. it is read as an egress allow is, which for a
@@ -168,6 +175,11 @@ func (r RawEntry) Parse() (Entry, error) {
 	if r.Key != "" {
 		if out.key, err = starlib.CompileScript("key", r.Key, "req", "re", "out"); err != nil {
 			return Entry{}, fmt.Errorf("key: %w", err)
+		}
+	}
+	if r.Store != "" {
+		if out.store, err = starlib.CompileScript("store", r.Store, "req", "resp", "re", "out"); err != nil {
+			return Entry{}, fmt.Errorf("store: %w", err)
 		}
 	}
 	return out, nil

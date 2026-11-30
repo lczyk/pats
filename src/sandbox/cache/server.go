@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -222,6 +223,9 @@ type Line struct {
 	MS      int64  `json:"ms"`
 	Stored  string `json:"stored,omitempty"`
 	FetchMS int64  `json:"fetch_ms,omitempty"`
+	// Error is what the origin's or the store's trouble said, for a failed
+	// fetch and for the write that stopped the storing.
+	Error string `json:"error,omitempty"`
 }
 
 func (s *Server) record(l Line) {
@@ -371,8 +375,8 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 		s.record(line)
 	}
 
-	key, covered, why := s.walk(sc, q, req.URL)
-	if !covered {
+	key, by, ask, why := s.walk(sc, q, req.URL)
+	if by == nil {
 		if why != "" {
 			line.Result, line.Reason = "bypass", why
 			defer finish()
@@ -508,7 +512,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 				s.pass(w, req, sc, &line)
 				return
 			}
-			s.fetchAndStore(w, req, sc, key, &line, release, stale, had)
+			s.fetchAndStore(w, req, sc, key, &line, release, stale, had, keeper(by, q, ask))
 			if had && line.Result == "miss" {
 				line.Result = "replaced" // an earlier run's object, fetched again
 			}
@@ -541,36 +545,70 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 }
 
 // walk asks the scope's entries in order: the first that covers the request
-// names its key. why is a failure that ended the walk.
-func (s *Server) walk(sc *scope, q proxy.Req, u *url.URL) (key string, covered bool, why string) {
-	ask := proxy.NewAsking()
-	for _, e := range sc.entries {
+// names its key, and is by. why is a failure that ended the walk. ask is the
+// request's budget, for what by is asked later.
+func (s *Server) walk(sc *scope, q proxy.Req, u *url.URL) (key string, by *Entry, ask *proxy.Asking, why string) {
+	ask = proxy.NewAsking()
+	for i := range sc.entries {
+		e := &sc.entries[i]
 		ok, werr := e.e.AdmitsWith(q, ask)
 		if werr != "" {
-			return "", false, "when-error"
+			return "", nil, ask, "when-error"
 		}
 		if !ok {
 			continue
 		}
 		if e.key == nil {
-			return defaultKey(q, u), true, ""
+			return defaultKey(q, u), e, ask, ""
 		}
 		k := &starlib.Once{Name: "out.key"}
 		out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"key": k.Builtin()})
 		if err := e.key.Run(starlark.StringDict{"req": proxy.ReqValue(q), "re": starlib.Re, "out": out}, ask.Budget()); err != nil {
-			return "", false, "key-error"
+			return "", nil, ask, "key-error"
 		}
 		if !k.Called {
 			continue // not this one
 		}
 		name, ok := k.Value.(starlark.String)
 		if !ok || len(name) == 0 || len(name) > 1024 {
-			return "", false, "key-error"
+			return "", nil, ask, "key-error"
 		}
-		return "key:" + hashText(e.Raw.Key) + ":" + string(name), true, ""
+		return "key:" + hashText(e.Raw.Key) + ":" + string(name), e, ask, ""
 	}
-	return "", false, ""
+	return "", nil, ask, ""
 }
+
+// keeper says why an answer to q may not be kept, or "": the fixed rules,
+// and over them the store of the entry that covers q.
+func keeper(by *Entry, q proxy.Req, ask *proxy.Asking) func(*http.Response) string {
+	return func(resp *http.Response) string {
+		why := storable(resp)
+		if by.store == nil || (why != "" && !storeMayKeep[why]) {
+			return why
+		}
+		st := &starlib.Once{Name: "out.store"}
+		out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"store": st.Builtin()})
+		err := by.store.Run(starlark.StringDict{"req": proxy.ReqValue(q), "resp": proxy.RespValue(resp.StatusCode, resp.Header), "re": starlib.Re, "out": out}, ask.Budget())
+		if err != nil {
+			return "store-error"
+		}
+		if !st.Called {
+			return why // nothing said: the fixed rules
+		}
+		keep, ok := st.Value.(starlark.Bool)
+		switch {
+		case !ok:
+			return "store-error"
+		case !bool(keep):
+			return "store"
+		}
+		return ""
+	}
+}
+
+// storeMayKeep are the fixed rules an entry's store may keep an answer past.
+// a status, a trailer and a body cut short are not: only a whole 200 is kept.
+var storeMayKeep = map[string]bool{"set-cookie": true, "no-store": true, "vary": true}
 
 func hashText(s string) string {
 	sum := sha256.Sum256([]byte(s))
@@ -657,6 +695,9 @@ func (c *countWriter) Write(p []byte) (int, error) {
 func (s *Server) origin(ctx context.Context, req *http.Request, sc *scope, cond http.Header) (*http.Response, error) {
 	out := req.Clone(ctx)
 	out.RequestURI = ""
+	// the client's wish for its own connection, not this one's: left set, the
+	// transport would dial the origin anew for every request.
+	out.Close = false
 	out.Header = endToEnd(req.Header)
 	for k, v := range cond {
 		out.Header[k] = v
@@ -671,7 +712,7 @@ func (s *Server) pass(w http.ResponseWriter, req *http.Request, sc *scope, line 
 		if line.Result == "" {
 			line.Result = "failed"
 		}
-		line.Reason = failReason(err, line.Reason)
+		line.Reason, line.Error = failReason(err, line.Reason), cutError(err)
 		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -764,14 +805,15 @@ var clientStall = 30 * time.Second
 // they arrive and puts the object in place before it sends the last of them:
 // a request never has the whole object while the directory has not
 // (docs/spec/fizz/cache_hold.fizz).
-func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func(), stale *Object, had bool) {
+func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func(), stale *Object, had bool, keep func(*http.Response) string) {
 	start := time.Now()
 	// the fetch is the waiting requests' too: its first asker going away
 	// does not end it. an origin silent for fetchIdle, for its head or
 	// between two reads of its body, does: the key is not held forever.
 	ctx, cancel := context.WithCancel(context.WithoutCancel(req.Context()))
 	defer cancel()
-	idle := time.AfterFunc(fetchIdle, cancel)
+	var silent atomic.Bool
+	idle := time.AfterFunc(fetchIdle, func() { silent.Store(true); cancel() })
 	defer idle.Stop()
 	var cond http.Header
 	if stale != nil {
@@ -782,7 +824,10 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		if stale != nil {
 			stale.Close() // an origin out of reach serves nothing stale
 		}
-		line.Result, line.Reason = "failed", failReason(err, "")
+		if silent.Load() {
+			err = fmt.Errorf("no answer from the origin in %s", fetchIdle)
+		}
+		line.Result, line.Reason, line.Error = "failed", failReason(err, ""), cutError(err)
 		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -791,19 +836,19 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		switch resp.StatusCode {
 		case http.StatusNotModified:
 			resp.Body.Close()
-			if why := storable(&http.Response{StatusCode: http.StatusOK, Header: resp.Header}); why != "" {
+			if why := keep(&http.Response{StatusCode: http.StatusOK, Header: resp.Header}); why != "" {
 				// a 304 saying what would keep a 200 out: the object goes,
 				// and the request is made again as any miss.
 				stale.Close()
 				_ = s.store.Remove(key)
 				idle.Stop()
-				s.fetchAndStore(w, req, sc, key, line, release, nil, false)
+				s.fetchAndStore(w, req, sc, key, line, release, nil, false, keep)
 				return
 			}
 			obj, err := s.store.Remark(key, s.cfg.Mark, stale)
 			if err != nil {
 				s.diskFull()
-				line.Result, line.Reason = "bypass", "disk-full"
+				line.Result, line.Reason, line.Error = "bypass", "disk-full", cutError(err)
 				s.pass(w, req, sc, line)
 				return
 			}
@@ -813,18 +858,19 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		}
 		stale.Close()
 	}
+	why := keep(resp)
 	if had {
 		// an earlier run's object, checked or fetched plain: one its origin
 		// withdrew, or no longer lets be kept, goes, so no later 304 brings
 		// it back.
 		switch {
 		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone,
-			resp.StatusCode == http.StatusOK && storable(resp) != "":
+			resp.StatusCode == http.StatusOK && why != "":
 			_ = s.store.Remove(key)
 		}
 	}
 	header := endToEnd(resp.Header)
-	if why := storable(resp); why != "" {
+	if why != "" {
 		line.Result, line.Reason = "bypass", why
 		release() // the waiters ask for themselves: no need to wait on this body
 		idle.Stop()
@@ -834,7 +880,7 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 	ow, err := s.store.Create(key)
 	if err != nil {
 		s.diskFull()
-		line.Result, line.Reason = "bypass", "disk-full"
+		line.Result, line.Reason, line.Error = "bypass", "disk-full", cutError(err)
 		s.relay(w, resp, header, line)
 		return
 	}
@@ -857,7 +903,7 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 			if _, werr := ow.Write(buf[:n]); werr != nil {
 				s.diskFull()
 				ow.Abort()
-				line.Result, line.Reason = "bypass", "disk-full"
+				line.Result, line.Reason, line.Error = "bypass", "disk-full", cutError(werr)
 				// the object is lost: this request is cut short, as a
 				// failed fetch cuts its requests, and its client is told.
 				panic(http.ErrAbortHandler)
@@ -888,11 +934,18 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		panic(http.ErrAbortHandler)
 	}
 	fetchMS := time.Since(start).Milliseconds()
-	put, err := ow.Commit(Head{Status: resp.StatusCode, Header: header, URL: req.URL.String(),
+	// a cookie is its first asker's alone: an entry's store may keep the
+	// answer, never the cookie for the next one.
+	kept := header
+	if len(kept.Values("Set-Cookie")) > 0 {
+		kept = kept.Clone()
+		kept.Del("Set-Cookie")
+	}
+	put, err := ow.Commit(Head{Status: resp.StatusCode, Header: kept, URL: req.URL.String(),
 		Stored: time.Now(), FetchMS: fetchMS, Mark: s.cfg.Mark})
 	if err != nil {
 		s.diskFull()
-		line.Result, line.Reason, line.Bytes = "bypass", "disk-full", sent
+		line.Result, line.Reason, line.Bytes, line.Error = "bypass", "disk-full", sent, cutError(err)
 		panic(http.ErrAbortHandler) // cut short: the last bytes are never sent without the object in place
 	}
 	if !put {
@@ -936,6 +989,15 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, header http.H
 		w.Header()[k] = v
 	}
 	abortOn(err, line)
+}
+
+// cutError is an error's text as a log line carries it, cut to 200 bytes.
+func cutError(err error) string {
+	msg := err.Error()
+	if len(msg) > 200 {
+		msg = msg[:200]
+	}
+	return msg
 }
 
 func (s *Server) diskFull() {
