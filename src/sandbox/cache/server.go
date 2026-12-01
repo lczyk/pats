@@ -1,0 +1,719 @@
+package cache
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
+
+	"github.com/lczyk/pats/src/sandbox/proxy"
+	"github.com/lczyk/pats/src/starlib"
+)
+
+// Policy is what one scope may have cached and may reach.
+type Policy struct {
+	Entries []RawEntry `json:"entries"`
+	// AllowPrivate lets the cache dial private, loopback and link-local
+	// targets for the scope, where its sandbox reaches them itself.
+	AllowPrivate bool `json:"allow_private,omitempty"`
+}
+
+// Config is the cache's whole configuration. pats hands it over by env; a
+// person runs `pats cache run --policy` with one policy and no secret.
+type Config struct {
+	// Policies by name. a scope's token names one.
+	Policies map[string]Policy `json:"policies"`
+	// Secret signs the scopes' tokens. "": one policy, no token asked for.
+	Secret string `json:"secret,omitempty"`
+	// Mark is the invocation's: an object fetched under it is this run's.
+	Mark string `json:"mark"`
+	// Refuse lists ranges never dialled, whatever a policy allows: pats's
+	// egress pool, the cache's own listener.
+	Refuse []netip.Prefix `json:"refuse,omitempty"`
+}
+
+// Token is the credential a scope's sandbox is handed, in its proxy url:
+// user is "<policy>~<label>", password a mac of it under the secret.
+func Token(secret, policy, label string) (user, password string) {
+	user = policy + "~" + label
+	return user, mac(secret, user)
+}
+
+func mac(secret, user string) string {
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(user))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// scope is a policy compiled, with its own dial and transport: the guard
+// differs from one to the next.
+type scope struct {
+	entries []Entry
+	up      proxy.Upstream
+	// reach names what the scope may dial, which partitions the store: an
+	// object one scope fetched from where another may not reach is never the
+	// other's, since a hit dials nothing for the guard to refuse.
+	reach string
+}
+
+// Server is the cache.
+type Server struct {
+	cfg    Config
+	scopes map[string]*scope
+	store  *Store
+	log    io.Writer
+	logMu  sync.Mutex
+
+	mu       sync.Mutex
+	inflight map[string]*fetch
+	full     bool // the disk filled: nothing more is stored
+}
+
+// fetch is one fetch of a key, which the requests for it in this cache wait
+// on.
+type fetch struct {
+	done chan struct{}
+}
+
+// New compiles cfg's policies and opens the store at dir.
+func New(cfg Config, dir string, chain *proxy.Chain, log io.Writer) (*Server, error) {
+	if len(cfg.Policies) == 0 {
+		return nil, errors.New("no policy")
+	}
+	if cfg.Secret == "" && len(cfg.Policies) > 1 {
+		return nil, errors.New("several policies need a secret to tell their scopes apart")
+	}
+	s := &Server{cfg: cfg, scopes: map[string]*scope{}, store: &Store{Dir: dir}, log: log, inflight: map[string]*fetch{}}
+	if s.log == nil {
+		s.log = io.Discard
+	}
+	for name, p := range cfg.Policies {
+		es, err := ParseList(p.Entries)
+		if err != nil {
+			return nil, fmt.Errorf("policy %s: %w", name, err)
+		}
+		g := &proxy.Guard{AllowPrivate: p.AllowPrivate, Refuse: cfg.Refuse}
+		reach := "public"
+		if p.AllowPrivate {
+			reach = "private"
+		}
+		s.scopes[name] = &scope{entries: es, up: proxy.NewUpstream(g, chain, nil, true), reach: reach}
+	}
+	if err := s.store.Open(); err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	return s, nil
+}
+
+// Line is one line of the cache's log: one request an entry covered.
+type Line struct {
+	TS      string `json:"ts"`
+	Pair    string `json:"pair,omitempty"`
+	Method  string `json:"method"`
+	URL     string `json:"url"`
+	Key     string `json:"key,omitempty"`
+	Result  string `json:"result"`
+	Reason  string `json:"reason,omitempty"`
+	Status  int    `json:"status,omitempty"`
+	Bytes   int64  `json:"bytes"`
+	MS      int64  `json:"ms"`
+	Stored  string `json:"stored,omitempty"`
+	FetchMS int64  `json:"fetch_ms,omitempty"`
+}
+
+func (s *Server) record(l Line) {
+	b, _ := json.Marshal(l)
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	s.log.Write(append(b, '\n'))
+}
+
+// who reads the scope from the request's credential.
+func (s *Server) who(req *http.Request) (*scope, string, bool) {
+	if s.cfg.Secret == "" {
+		for _, sc := range s.scopes {
+			return sc, "", true
+		}
+	}
+	auth := req.Header.Get("Proxy-Authorization")
+	b64, ok := strings.CutPrefix(auth, "Basic ")
+	if !ok {
+		return nil, "", false
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, "", false
+	}
+	user, pass, ok := strings.Cut(string(raw), ":")
+	if !ok || !hmac.Equal([]byte(pass), []byte(mac(s.cfg.Secret, user))) {
+		return nil, "", false
+	}
+	policy, label, _ := strings.Cut(user, "~")
+	sc := s.scopes[policy]
+	return sc, label, sc != nil
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	sc, label, ok := s.who(req)
+	if !ok {
+		w.Header().Set("Proxy-Authenticate", `Basic realm="pats cache"`)
+		http.Error(w, "proxy authentication required", http.StatusProxyAuthRequired)
+		return
+	}
+	req.Header.Del("Proxy-Authorization")
+	if req.Method == http.MethodConnect {
+		s.tunnel(w, req, sc)
+		return
+	}
+	if req.URL.Scheme != "http" || req.URL.Host == "" {
+		http.Error(w, "a proxy request names its url", http.StatusBadRequest)
+		return
+	}
+	s.serve(w, req, sc, label)
+}
+
+// tunnel pipes a CONNECT the cache does not terminate: it checks the dial and
+// copies bytes.
+func (s *Server) tunnel(w http.ResponseWriter, req *http.Request, sc *scope) {
+	up, err := sc.up.Dial(req.Context(), "tcp", req.Host)
+	if err != nil {
+		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		up.Close()
+		http.Error(w, "no tunnel here", http.StatusInternalServerError)
+		return
+	}
+	conn, buf, err := hj.Hijack()
+	if err != nil {
+		up.Close()
+		return
+	}
+	// a bare success: a CONNECT's answer carries no framing, which a strict
+	// client refuses the tunnel over.
+	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
+		conn.Close()
+		up.Close()
+		return
+	}
+	if n := buf.Reader.Buffered(); n > 0 {
+		b, _ := buf.Reader.Peek(n)
+		up.Write(b)
+	}
+	done := make(chan struct{}, 2)
+	go func() { io.Copy(up, conn); closeWrite(up); done <- struct{}{} }()
+	go func() { io.Copy(conn, up); closeWrite(conn); done <- struct{}{} }()
+	<-done
+	<-done
+	conn.Close()
+	up.Close()
+}
+
+// closeWrite passes an end of input on, through any wrapper that hides it:
+// a connection the chain hands back with bytes it had read already.
+func closeWrite(c net.Conn) {
+	for {
+		if cw, ok := c.(interface{ CloseWrite() error }); ok {
+			cw.CloseWrite()
+			return
+		}
+		u, ok := c.(interface{ NetConn() net.Conn })
+		if !ok {
+			return
+		}
+		c = u.NetConn()
+	}
+}
+
+// hopHeaders are a connection's, not the object's: never stored, never
+// passed on.
+var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+	"Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
+
+func endToEnd(h http.Header) http.Header {
+	out := h.Clone()
+	for _, f := range out.Values("Connection") {
+		for _, k := range strings.Split(f, ",") {
+			out.Del(strings.TrimSpace(k))
+		}
+	}
+	for _, k := range hopHeaders {
+		out.Del(k)
+	}
+	return out
+}
+
+// serve answers a plain http request: from the store, by a fetch it stores,
+// or passed to its origin as with no cache.
+func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, label string) {
+	start := time.Now()
+	host, port := hostPort(req.URL)
+	q := proxy.Req{Host: host, Port: port, Method: req.Method, Scheme: "http", Path: req.URL.Path, RawQuery: req.URL.RawQuery, Header: req.Header}
+	line := Line{Pair: label, Method: req.Method, URL: req.URL.Redacted()}
+	finish := func() {
+		line.TS = start.UTC().Format("2006-01-02T15:04:05.000Z07:00")
+		line.MS = time.Since(start).Milliseconds()
+		s.record(line)
+	}
+
+	key, covered, why := s.walk(sc, q, req.URL)
+	if !covered {
+		if why != "" {
+			line.Result, line.Reason = "bypass", why
+			defer finish()
+		}
+		s.pass(w, req, sc, &line)
+		return
+	}
+	line.Key = key
+	defer finish()
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		line.Result, line.Reason = "bypass", "method"
+		s.pass(w, req, sc, &line)
+		return
+	}
+	// any field at all, empty or not: an origin may read the second of two.
+	if _, ok := req.Header["Authorization"]; ok || req.URL.User != nil {
+		line.Result, line.Reason = "bypass", "credentials"
+		s.pass(w, req, sc, &line)
+		return
+	}
+	if _, ok := req.Header["Cookie"]; ok {
+		line.Result, line.Reason = "bypass", "credentials"
+		s.pass(w, req, sc, &line)
+		return
+	}
+	if req.ContentLength != 0 && req.Body != nil && req.Body != http.NoBody {
+		line.Result, line.Reason = "bypass", "body"
+		s.pass(w, req, sc, &line)
+		return
+	}
+	if req.Header.Get("If-Match") != "" || req.Header.Get("If-Unmodified-Since") != "" {
+		line.Result, line.Reason = "bypass", "precondition"
+		s.pass(w, req, sc, &line)
+		return
+	}
+	key = sc.reach + "\x00" + key + "\x00" + strings.Join(req.Header.Values("Accept-Encoding"), ",")
+
+	for {
+		if obj, err := s.store.Get(key); err == nil {
+			s.answer(w, req, obj, &line, "hit")
+			return
+		}
+		if req.Method == http.MethodHead {
+			line.Result, line.Reason = "bypass", "head"
+			s.pass(w, req, sc, &line)
+			return
+		}
+		if req.Header.Get("Range") != "" || req.Header.Get("If-None-Match") != "" || req.Header.Get("If-Modified-Since") != "" {
+			// a part, or an answer that may have no body: not the whole
+			// object, so not one to store.
+			line.Result, line.Reason = "bypass", "range"
+			if req.Header.Get("Range") == "" {
+				line.Reason = "precondition"
+			}
+			s.pass(w, req, sc, &line)
+			return
+		}
+		s.mu.Lock()
+		f := s.inflight[key]
+		lead := f == nil
+		if lead {
+			f = &fetch{done: make(chan struct{})}
+			s.inflight[key] = f
+		}
+		full := s.full
+		s.mu.Unlock()
+		if lead {
+			// the waiters are let go once: when the fetch ends, or sooner
+			// when its answer turns out to be one they must ask for
+			// themselves. a newer fetch of the key is never removed.
+			release := sync.OnceFunc(func() {
+				s.mu.Lock()
+				if s.inflight[key] == f {
+					delete(s.inflight, key)
+				}
+				s.mu.Unlock()
+				close(f.done)
+			})
+			defer release()
+			// another fetch may have put it in place between the miss and
+			// this one leading.
+			if obj, err := s.store.Get(key); err == nil {
+				s.answer(w, req, obj, &line, "shared")
+				return
+			}
+			if full {
+				line.Result, line.Reason = "bypass", "disk-full"
+				s.pass(w, req, sc, &line)
+				return
+			}
+			s.fetchAndStore(w, req, sc, key, &line, release)
+			return
+		}
+		select {
+		case <-f.done:
+		case <-req.Context().Done():
+			line.Result, line.Reason = "cut", "client-gone"
+			return
+		}
+		if obj, err := s.store.Get(key); err == nil {
+			s.answer(w, req, obj, &line, "shared")
+			return
+		}
+		// the fetch stored nothing: this request asks for itself, as with no
+		// cache.
+		line.Result, line.Reason = "bypass", "status"
+		s.pass(w, req, sc, &line)
+		return
+	}
+}
+
+// walk asks the scope's entries in order: the first that covers the request
+// names its key. why is a failure that ended the walk.
+func (s *Server) walk(sc *scope, q proxy.Req, u *url.URL) (key string, covered bool, why string) {
+	for _, e := range sc.entries {
+		ok, werr := e.e.Admits(q)
+		if werr != "" {
+			return "", false, "when-error"
+		}
+		if !ok {
+			continue
+		}
+		if e.key == nil {
+			return defaultKey(q, u), true, ""
+		}
+		k := &starlib.Once{Name: "out.key"}
+		out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"key": k.Builtin()})
+		if err := e.key.Run(starlark.StringDict{"req": proxy.ReqValue(q), "re": starlib.Re, "out": out}, nil); err != nil {
+			return "", false, "key-error"
+		}
+		if !k.Called {
+			continue // not this one
+		}
+		name, ok := k.Value.(starlark.String)
+		if !ok || len(name) == 0 || len(name) > 1024 {
+			return "", false, "key-error"
+		}
+		return "key:" + hashText(e.Raw.Key) + ":" + string(name), true, ""
+	}
+	return "", false, ""
+}
+
+func hashText(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
+}
+
+// defaultKey is the request's url, one reading of where it goes: the scheme,
+// the host as a policy compares it, the port always written, the path as sent
+// (escapes kept: "/a%2Fb" is not "/a/b" to every origin) and the query as
+// sent, an empty one apart from none.
+func defaultKey(q proxy.Req, u *url.URL) string {
+	h, _ := proxy.NormalizeHost(q.Host)
+	k := "url:" + q.Scheme + "://" + net.JoinHostPort(h, strconv.Itoa(int(q.Port))) + u.EscapedPath()
+	if u.ForceQuery || u.RawQuery != "" {
+		k += "?" + u.RawQuery
+	}
+	return k
+}
+
+func hostPort(u *url.URL) (string, uint16) {
+	port := uint16(80)
+	if p := u.Port(); p != "" {
+		if n, err := strconv.ParseUint(p, 10, 16); err == nil {
+			port = uint16(n)
+		}
+	}
+	return u.Hostname(), port
+}
+
+// answer serves a stored object: a whole GET, a HEAD, one range, a 304 to a
+// condition, as net/http serves a file. nothing is added to its headers.
+func (s *Server) answer(w http.ResponseWriter, req *http.Request, obj *Object, line *Line, result string) {
+	defer obj.Close()
+	line.Result = result
+	line.Stored = obj.Head.Stored.UTC().Format(time.RFC3339)
+	line.FetchMS = obj.Head.FetchMS
+	for k, v := range obj.Head.Header {
+		if k != "Content-Length" {
+			w.Header()[k] = v
+		}
+	}
+	if _, ok := obj.Head.Header["Content-Type"]; !ok {
+		w.Header()["Content-Type"] = nil // no sniffing
+	}
+	if _, ok := obj.Head.Header["Date"]; !ok {
+		w.Header()["Date"] = nil
+	}
+	cw := &countWriter{ResponseWriter: w}
+	modtime := time.Time{}
+	if lm, err := http.ParseTime(obj.Head.Header.Get("Last-Modified")); err == nil {
+		modtime = lm
+	}
+	http.ServeContent(cw, req, "", modtime, obj.Body)
+	line.Status, line.Bytes = cw.status, cw.n
+}
+
+type countWriter struct {
+	http.ResponseWriter
+	status int
+	n      int64
+}
+
+func (c *countWriter) WriteHeader(code int) {
+	if c.status == 0 {
+		c.status = code
+	}
+	c.ResponseWriter.WriteHeader(code)
+}
+
+func (c *countWriter) Write(p []byte) (int, error) {
+	if c.status == 0 {
+		c.status = http.StatusOK
+	}
+	n, err := c.ResponseWriter.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// origin sends req to its origin as the cache's own request: hop-by-hop
+// headers dropped, the encoding the client asked for and nothing decoded.
+func (s *Server) origin(ctx context.Context, req *http.Request, sc *scope) (*http.Response, error) {
+	out := req.Clone(ctx)
+	out.RequestURI = ""
+	out.Header = endToEnd(req.Header)
+	return sc.up.Transport.RoundTrip(out)
+}
+
+// pass relays req to its origin and its answer back, storing nothing.
+func (s *Server) pass(w http.ResponseWriter, req *http.Request, sc *scope, line *Line) {
+	resp, err := s.origin(req.Context(), req, sc)
+	if err != nil {
+		if line.Result == "" {
+			line.Result = "failed"
+		}
+		line.Reason = failReason(err, line.Reason)
+		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	s.relay(w, resp, endToEnd(resp.Header), line)
+}
+
+// abortOn ends a response cut short by its origin so that its client sees
+// it fail: net/http would otherwise end it as if it were whole.
+func abortOn(err error, line *Line) {
+	if err == nil {
+		return
+	}
+	if line.Result == "" || line.Result == "miss" {
+		line.Result = "bypass"
+	}
+	if line.Reason == "" {
+		line.Reason = "incomplete"
+	}
+	panic(http.ErrAbortHandler)
+}
+
+func failReason(err error, had string) string {
+	if had != "" {
+		return had
+	}
+	var re *proxy.RefusedError
+	if errors.As(err, &re) {
+		return "refused"
+	}
+	return "dial"
+}
+
+// storable says why an answer may not be kept, or "" when it may.
+func storable(resp *http.Response) string {
+	switch {
+	case resp.StatusCode != http.StatusOK:
+		return "status"
+	case len(resp.Trailer) > 0:
+		return "trailer" // an object is kept and replayed without them
+	case len(resp.Header.Values("Set-Cookie")) > 0:
+		return "set-cookie"
+	case strings.Contains(strings.ToLower(strings.Join(resp.Header.Values("Cache-Control"), ",")), "no-store"):
+		return "no-store"
+	}
+	for _, v := range resp.Header.Values("Vary") {
+		for _, f := range strings.Split(v, ",") {
+			if f = strings.TrimSpace(f); f != "" && !strings.EqualFold(f, "Accept-Encoding") {
+				return "vary"
+			}
+		}
+	}
+	return ""
+}
+
+// fetchIdle is how long a shared fetch's origin may be silent.
+var fetchIdle = time.Minute
+
+// clientStall is how long a write to the first asker may block before the
+// cache stops writing to it and goes on with the fetch for the others.
+var clientStall = 30 * time.Second
+
+// fetchAndStore fetches the object for its first asker, sends it the bytes as
+// they arrive and puts the object in place before it sends the last of them:
+// a request never has the whole object while the directory has not
+// (docs/spec/fizz/cache_hold.fizz).
+func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func()) {
+	start := time.Now()
+	// the fetch is the waiting requests' too: its first asker going away
+	// does not end it. an origin silent for fetchIdle, for its head or
+	// between two reads of its body, does: the key is not held forever.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(req.Context()))
+	defer cancel()
+	idle := time.AfterFunc(fetchIdle, cancel)
+	defer idle.Stop()
+	resp, err := s.origin(ctx, req, sc)
+	if err != nil {
+		line.Result, line.Reason = "failed", failReason(err, "")
+		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	header := endToEnd(resp.Header)
+	if why := storable(resp); why != "" {
+		line.Result, line.Reason = "bypass", why
+		release() // the waiters ask for themselves: no need to wait on this body
+		idle.Stop()
+		s.relay(w, resp, header, line)
+		return
+	}
+	ow, err := s.store.Create(key)
+	if err != nil {
+		s.diskFull()
+		line.Result, line.Reason = "bypass", "disk-full"
+		s.relay(w, resp, header, line)
+		return
+	}
+	for k, v := range header {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(resp.StatusCode)
+	line.Status = resp.StatusCode
+
+	rc := http.NewResponseController(w)
+	// one chunk is held back from the client until the object is in place.
+	buf := make([]byte, 32<<10)
+	var held []byte
+	var sent int64
+	clientGone := false
+	for {
+		idle.Reset(fetchIdle)
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, werr := ow.Write(buf[:n]); werr != nil {
+				s.diskFull()
+				ow.Abort()
+				line.Result, line.Reason = "bypass", "disk-full"
+				// the object is lost: this request is cut short, as a
+				// failed fetch cuts its requests, and its client is told.
+				panic(http.ErrAbortHandler)
+			}
+			if held != nil && !clientGone {
+				// a client that stops reading is dropped, not waited on: the
+				// fetch is the waiting requests' too.
+				_ = rc.SetWriteDeadline(time.Now().Add(clientStall))
+				if _, err := w.Write(held); err != nil {
+					clientGone = true
+				}
+				sent += int64(len(held))
+			}
+			held = append(held[:0:0], buf[:n]...)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			ow.Abort()
+			line.Result, line.Reason, line.Bytes = "bypass", "incomplete", sent
+			panic(http.ErrAbortHandler)
+		}
+	}
+	if resp.ContentLength >= 0 && ow.body != resp.ContentLength {
+		ow.Abort()
+		line.Result, line.Reason, line.Bytes = "bypass", "incomplete", sent
+		panic(http.ErrAbortHandler)
+	}
+	fetchMS := time.Since(start).Milliseconds()
+	put, err := ow.Commit(Head{Status: resp.StatusCode, Header: header, URL: req.URL.String(),
+		Stored: time.Now(), FetchMS: fetchMS, Mark: s.cfg.Mark})
+	if err != nil {
+		s.diskFull()
+		line.Result, line.Reason, line.Bytes = "bypass", "disk-full", sent
+		panic(http.ErrAbortHandler) // cut short: the last bytes are never sent without the object in place
+	}
+	if !put {
+		// another cache of the invocation put it first: what this one holds
+		// back may differ, so the rest comes from the object in place.
+		if obj, err := s.store.Get(key); err == nil {
+			defer obj.Close()
+			if !clientGone {
+				if _, err := obj.Body.Seek(sent, io.SeekStart); err == nil {
+					n, _ := io.Copy(w, obj.Body)
+					sent += n
+				}
+			}
+			line.Result, line.FetchMS, line.Bytes = "shared", obj.Head.FetchMS, sent
+			return
+		}
+	}
+	if held != nil && !clientGone {
+		// a deadline of its own: an earlier write's ran out while the rest
+		// came in and the object went into place.
+		_ = rc.SetWriteDeadline(time.Now().Add(clientStall))
+		w.Write(held)
+		sent += int64(len(held))
+	}
+	_ = rc.SetWriteDeadline(time.Time{})
+	line.Result, line.FetchMS, line.Bytes = "miss", fetchMS, sent
+}
+
+func (s *Server) relay(w http.ResponseWriter, resp *http.Response, header http.Header, line *Line) {
+	for k, v := range header {
+		w.Header()[k] = v
+	}
+	// the trailers the origin declared, their values once the body is read.
+	for k := range resp.Trailer {
+		w.Header().Add("Trailer", k)
+	}
+	w.WriteHeader(resp.StatusCode)
+	n, err := io.Copy(w, resp.Body)
+	line.Status, line.Bytes = resp.StatusCode, n
+	for k, v := range resp.Trailer {
+		w.Header()[k] = v
+	}
+	abortOn(err, line)
+}
+
+func (s *Server) diskFull() {
+	s.mu.Lock()
+	s.full = true
+	s.mu.Unlock()
+}
+
+// Size is how much the store holds.
+func (s *Server) Size() int64 { return s.store.Size() }

@@ -125,6 +125,12 @@ func runPair(
 	if t.Sudo != nil {
 		h.spec.Sudo = *t.Sudo
 	}
+	// the place's cache, scoped to this pair: in the machine's proxy's place.
+	if up, err := opts.caches.upstream(sb, t, runDir, job.label); err != nil {
+		return err
+	} else if up != nil {
+		h.spec.Upstream = up
+	}
 	if len(job.agentEnv) > 0 {
 		if h.spec.Env == nil {
 			h.spec.Env = map[string]string{}

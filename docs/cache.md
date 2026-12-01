@@ -1,0 +1,60 @@
+# cache
+
+a run's cache: a caching forward proxy pats starts for each place a run uses, shared by the sandboxes there. a
+response one pair fetched is served to the next pair that asks for it. the design is `docs/spec/cache-proxy.md`,
+which says what of it is built.
+
+## shape
+
+```yaml
+sandbox:
+  kind: sandbox
+  items:
+    rock-lxd:
+      driver: lxd
+      cache:                       # what may be kept for this sandbox's pairs
+        - archive.ubuntu.com       # a host: its plain http
+        - .ubuntu.com              # a suffix
+        - match: ports.ubuntu.com
+          key: out.key(req.host + req.path)  # name the object yourself: a starlark script
+```
+
+- **entries** are hosts, as an egress `allow` writes them: a host, a `.suffix`, an optional port (without one, 80
+  and 443). a mapping takes `match` and a `key`. a path (`host/**`), an `except` and a `when` need tls termination,
+  which the cache does not do yet, and are load errors.
+- **`key`** names the object a request is: a starlark script, one line or many, handed `req`, `re` and `out` as an
+  egress `when` is, that calls `out.key(<name>)`. one that names nothing passes the request on to the next entry.
+  without a `key` the key is the url.
+- **a task** may set `cache:` too: its entries go before its sandbox's, for its pairs. a task with a cache on a
+  sandbox with none is a load error.
+- **drivers**: docker, podman and lxd. bwrap and the host driver are load errors for now.
+- **an open sandbox** (no `egress`) is handed the cache as its proxy env. **a sandbox with a policy** keeps its
+  egress proxy, which decides first and then reaches the internet through the cache.
+
+## what is kept
+
+a `GET` with no body and no `Authorization`, `Cookie` or user in the url, answered by a whole `200` with no
+`Set-Cookie`, no `Cache-Control: no-store` and no `Vary` beyond `Accept-Encoding`. `private` and `max-age` are not
+read: an object fetched in a run stays as it is until the run ends, so every pair sees one snapshot. a `HEAD`, one
+range and a conditional request are answered from a kept object. what an entry does not cover passes through as
+with no cache. https on a covered host is a tunnel, as it is not decrypted.
+
+## the record
+
+- **`cache.log`** in the run dir: one json line per request an entry covered: `ts`, `pair`, `method`, `url`, `key`,
+  `result` (`hit`, `miss`, `shared`, `bypass`, `failed`, `cut`), `reason`, `status`, `bytes`, `ms`, and for one
+  answered from an object `stored` and `fetch_ms`, how long its first fetch took. `fetch_ms` in place of `ms` is
+  about what the request would have taken with no cache.
+- **a pair's `metadata.json`** gets a `cache` record: the count of each result, the bytes served from the cache and
+  the bytes fetched.
+
+## the cache itself
+
+the cache runs from the egress proxy's image, `pats cache run`, which `pats init` pins for a sandbox with a cache
+list as it does for one with an egress policy. it runs as the user, refuses pats's egress pool, and dials what the
+sandbox could reach itself: private targets for an open docker or podman sandbox, none for an open lxd one (its
+bridge refuses them) or a policy one without `allow-private`.
+
+```
+pats cache run --policy cache.yaml --listen 127.0.0.1:8081   # a cache: list, verbatim: one scope, no token
+```

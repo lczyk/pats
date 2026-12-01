@@ -1,7 +1,8 @@
 # a cache proxy for a run
 
-status: proposed. builds on `chained-egress.md` (the cache is an upstream pats starts itself) and shares its entry
-grammar with `docs/egress.md`, `egress-except.md` and `egress-when.md`.
+status: step 1 of "in steps" implemented, with the departures "as built" lists at the end. builds on
+`chained-egress.md` (the cache is an upstream pats starts itself) and shares its entry grammar with
+`docs/egress.md`, `egress-except.md` and `egress-when.md`.
 
 ## problem
 
@@ -39,7 +40,7 @@ sandbox:
         - .ubuntu.com                                 # a host: its plain http, and its https stays a tunnel
         - 'github.com/*/*/releases/download/**'       # a url entry: this host's https is terminated
         - match: 'release-assets.githubusercontent.com/**'
-          key: req.host + req.path                    # the signed query is not part of the object
+          key: out.key(req.host + req.path)           # the signed query is not part of the object
 ```
 
 ```
@@ -91,13 +92,11 @@ signer, the dial guard, the chain to an upstream, the audit writer. how the pack
 - **`when`** narrows `match` by whatever else the request holds, a header or a decoded query: starlark over the
   request that gives true or false, with the meaning and the rules `egress-when.md` gives it for an `allow`. `match`
   and `when` together say which requests an entry covers, and nothing about how.
-- **`key`** says how: it gives the name of the object a covered request is (below).
-- **an entry's starlark gives a value**, a `when` and a `key` alike. written as one expression, its value is the
-  answer. written over several lines (`key: |`), it is the body of a function of `req`, with statements, and
-  `return` gives the answer. the two are one thing: an expression is a body that returns it.
-- **that is not how a harness's `parse` is written** (`harness-parse.md`), which returns nothing and calls what it
-  is handed. the two do different jobs in different places: a `parse` reads a stream and emits many things, and an
-  entry is asked one question about one request. the styles never meet in one block.
+- **`key`** says how: it names the object a covered request is (below).
+- **an entry's starlark is a script**, a `when` and a `key` alike, in the one style pats takes starlark in
+  (`egress-when.md`, `harness-parse.md`): a body run top to bottom, one line or many, handed `req`, `re` and `out`,
+  that returns nothing and says what it means by calling `out`. a `when` calls `out.match(<bool>)` once, a `key`
+  calls `out.key(<name>)` at most once.
 - **no helper file.** an entry's starlark sees `req` and `re` and nothing else. `egress-when.md` has a `predicates`
   file of shared functions, and the cache has none (later).
 - **a method prefix** is a load error: the cache stores answers to `GET` alone.
@@ -111,9 +110,9 @@ the entries are asked in order, and each gives one of four answers:
 | the entry | what happens |
 |---|---|
 | its `match` does not match, an `except` withholds, or its `when` gives false | not this one: the next entry is asked |
-| its `key` gives `None` | not this one: the next entry is asked |
-| it covers the request, with no `key` or a `key` that gives a name | this one: the request is the cache's, under that key, and no later entry is asked |
-| its `when` or its `key` fails (an error, a result of the wrong kind) | the walk ends: the request goes to its origin, a `bypass` |
+| its `key` calls no `out.key` | not this one: the next entry is asked |
+| it covers the request, with no `key` or a `key` that names the object | this one: the request is the cache's, under that key, and no later entry is asked |
+| its `when` or its `key` fails (an error, an `out` call twice or with the wrong kind of value) | the walk ends: the request goes to its origin, a `bypass` |
 
 - **a request no entry takes** is not the cache's. on a host the cache terminates it is passed to its origin over the
   connection the cache holds, unchanged and unstored. it is counted for its pair and has no line in `cache.log`.
@@ -167,37 +166,36 @@ two requests are one object when their keys are equal.
   too. on a terminated connection every request's `Host` must name the host it was opened for, as the egress proxy
   requires, and a plain request whose `Host` and target disagree is refused. the entries, the key, the dial and a
   check across runs all go by that one reading.
-- **`key`** on a mapping entry is starlark that names the object instead. it is asked about a request `match` and
+- **`key`** on a mapping entry is a script that names the object instead. it is asked about a request `match` and
   `when` already cover. it sees the request and never the answer: the cache looks an object up before there is one.
-- **it gives a string, or `None`.** a string of 1 to 1024 bytes is the object's name. `None` says "not this one":
+- **`out.key(<name>)`** names it: a string of 1 to 1024 bytes. a script that never calls it says "not this one":
   the entry does not cover the request after all, which goes on to the entries after it, as one an `except`
   withholds does. so a `key` that has to take a url apart to name it need not have a `when` take it apart first.
 
   ```yaml
   - match: 'release-assets.githubusercontent.com/**'
-    key: req.host + req.path             # one expression: a signed query is dropped
+    key: out.key(req.host + req.path)    # one line: a signed query is dropped
 
   - match: '.ubuntu.com/**'
-    when: '"/pool/" in req.path and req.path.endswith(".deb")'
+    when: out.match("/pool/" in req.path and req.path.endswith(".deb"))
     key: |
       # one deb, whichever mirror served it. ports is another archive, with its own name.
       family = "ports" if req.host == "ports.ubuntu.com" else "main"
-      return "ubuntu-deb/" + family + req.path[req.path.index("/pool/"):]
+      out.key("ubuntu-deb/" + family + req.path[req.path.index("/pool/"):])
 
   - match: 'files.pythonhosted.org/packages/**'
     key: |
       # /packages/ab/cd/<60 hex>/requests-2.32.3-py3-none-any.whl: the path holds the file's hash
       parts = req.path.split("/")
-      if len(parts) != 6 or len(parts[4]) != 60:
-          return None
-      return "pypi/" + "".join(parts[2:5]) + "/" + parts[5]
+      if len(parts) == 6 and len(parts[4]) == 60:
+          out.key("pypi/" + "".join(parts[2:5]) + "/" + parts[5])
   ```
 
-- **an error, or a result that is neither, ends the walk** (the entries, above): the request goes to its origin, the
-  line in `cache.log` says `bypass` with `reason: key-error`, and the pair's record counts it. a `None` is an answer
-  and is not counted.
-- **more can be said later** by a `key` giving a small struct where it gives a string now, and a string goes on
-  meaning what it means.
+- **an error ends the walk** (the entries, above): a script that fails, an `out.key` called twice or with no such
+  string. the request goes to its origin, the line in `cache.log` says `bypass` with `reason: key-error`, and the
+  pair's record counts it. a script that names nothing has answered, and is not counted.
+- **more can be said later** by more on `out` (`out.ttl(...)`, say): a script says more by calling more, and none
+  written before changes.
 - **objects named by a `key` are apart from those named by a url**, and apart by `key`: the stored name holds a hash
   of the `key`'s source. two entries share an object only when both are written the same, so a `key` cannot shadow
   another entry's object by accident. an edited `key` names new objects, and what the old one stored is not found
@@ -210,7 +208,7 @@ two requests are one object when their keys are equal.
   url is written for hosts where that part does not pick the content.
 - **an origin that varies its answer without saying so** (on `Accept`, on `User-Agent`, with no `Vary`) is not for the
   default key: the first asker's answer is everyone's. a `key` names the header in, as
-  `req.host + req.path + " " + req.headers.get("accept", ("",))[0]` does, or the host stays out of `cache`.
+  `out.key(req.host + req.path + " " + req.headers.get("accept", ("",))[0])` does, or the host stays out of `cache`.
 - **a response that varies on `Accept-Encoding`** is stored under the request's value of it beside the key. one that
   varies on anything else is not stored (below).
 
@@ -656,14 +654,14 @@ the grammar above, and a config that writes one is refused.
   fixed rules refuse or refuses what they keep. it is for an artefact served with a credential or a `Set-Cookie` that
   every pair may still share. under a held key (`key-proxy.md`) the header is a placeholder that differs per pair, so
   such an entry keys it out.
-- **objects that are never checked.** a `key` marking, in what it gives, what a url names for good (a pool deb,
+- **objects that are never checked.** a `key` marking, by a call on `out`, what a url names for good (a pool deb,
   a blob addressed by its hash), so that an earlier run's copy is served with no request to its origin: no check to
   pay for, and a run that works with the origin down. it was in this proposal and came out, since it is a key in
   the config that does nothing until a flag on the command line, and that needs two things beside it before it is
   safe. a run serving such objects has to say so, once, with how old the oldest is, or it comes to depend on an old
   directory without anyone seeing. and there has to be a way to make the next run check them all again (a
   `pats cache refresh` that stamps the directory).
-- **a helper file**, should expressions grow lists or tests that several entries share. `egress-when.md` has one,
+- **a helper file**, should scripts grow lists or tests that several entries share. `egress-when.md` has one,
   `predicates`, and asks of itself whether it is needed. the cache would take whatever answer that reaches, and
   would then need a place for it, which a bare list has not got.
 - **the egress audit saying hit or miss**, by a header the cache sets and the egress proxy reads and strips: the one
@@ -697,11 +695,11 @@ the grammar above, and a config that writes one is refused.
 
 ## tests
 
-- the walk: each row of the table; a `None` and a false `when` each sending the request on; a failing `when` and a
-  failing `key` each ending it, with a later entry that would have taken the request not asked; a request every
-  entry passes on, forwarded over a terminated connection, counted and without a line.
-- the key: one expression and a body that returns, the same answer from both; a result that is no string a
-  `bypass`; a `when` as a body, and one that falls off its end; a `when` asked of every reading of a dotted path and
+- the walk: each row of the table; a `key` that names nothing and a false `when` each sending the request on; a
+  failing `when` and a failing `key` each ending it, with a later entry that would have taken the request not asked; a
+  request every entry passes on, forwarded over a terminated connection, counted and without a line.
+- the key: a script of one line and of many, the same answer from both; `out.key` called twice or with no string
+  each a `bypass`; a `when` that never calls `out.match`; a `when` asked of every reading of a dotted path and
   a `key` of the path as sent; two entries with one `key` sharing an object; an edited `key` finding nothing.
 - the entries: a line, a suffix, a port, a url glob and regexp, `except`, a task's entries before its sandbox's,
   every reading of a dotted path, a method prefix refused, a harness host and a bound endpoint refused at load, a
@@ -751,3 +749,23 @@ the grammar above, and a config that writes one is refused.
 - the record: each `result` in `cache.log`, a pair's totals, the closing line, `pats cache check` giving what the
   cache then does.
 - the snap: a pair through a cache under docker and under lxd, and `--cache-dir` outside its reach refused.
+
+## as built
+
+step 1, on branch `cache-proxy`:
+
+- **in**: `cache:` on a sandbox and a task, entries as hosts with an optional `key`; one cache a place under docker,
+  podman and lxd, from the proxy image, started before the first pair and stopped at the end; scopes by an hmac
+  token; the guard per scope, with pats's egress pool and the cache's own address refused; one fetch for a key
+  inside a cache, the object put in place before its first asker's last byte; the store rules, `HEAD`, one range
+  and a conditional request from an object; `cache.log` routed into each run dir and each pair's record written once
+  the caches' logs are drained; `pats cache run`.
+- **departures**: a request that waits on another's fetch gets the object once it is whole, not as it grows. a
+  fetch is never abandoned: it runs to its end whoever has gone, and a first asker that stops reading for 30s is
+  dropped while the fetch goes on. both are narrower than "what is stored" allows, and `fizz/cache_hold.fizz`
+  still holds of them.
+  several ranges are answered from the object (net/http's `ServeContent`), not sent to the origin. the record has no
+  entries in force or store path yet. the run's closing line and `pats report` say nothing of the cache yet.
+- **not yet**: tls termination and url entries (step 2), `--cache-dir`, its lock, the hold across caches and the
+  check across runs (step 3), `when` (step 4, the starlark is there), bwrap and the host driver, `pats cache check`
+  and `log`, lxd's sudo `env_keep`, a judge's and a step's scopes, the harness-host check at load.
