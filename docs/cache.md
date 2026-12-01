@@ -21,13 +21,22 @@ sandbox:
 ```
 
 - **entries** are hosts, as an egress `allow` writes them: a host, a `.suffix`, an optional port (without one, 80
-  and 443). a mapping takes `match`, `except` and a `key`. a `when` is a load error for now.
+  and 443). a mapping takes `match`, `except`, `when` and `key`.
 - **a url entry** (one with a path) has the cache terminate its host's tls: it presents a leaf from its own CA, minted
   per run, sees each request and keeps what it may. a bare host entry on a host a url entry terminates covers its
   https too. an `except` needs a url entry. a host no url entry names keeps its https a tunnel.
 - **the cache's CA** reaches every sandbox behind the cache and a pair's own egress proxy, appended to the trust a
   machine proxy's CA takes. a pair's own CA stays beside it, so a pair that terminates a host and a cache that
   terminates it too both verify. a tool that pins certificates fails on a terminated host: keep its hosts bare.
+- **`when`** narrows a url entry by what else the request holds, as an egress `when` does: a starlark script
+  handed `req`, `re` and `out`, that calls `out.match(<bool>)` once. false is "not this one", and the next entry is
+  asked. a script that fails (an error, no call, two calls, no bool) ends the walk: the request passes by, with
+  `reason: when-error`. every `when` and `key` asked about one request spends from one step budget.
+
+  ```yaml
+  - match: 'github.com/*/*/releases/download/**'
+    when: out.match(not req.path.endswith(".sig"))
+  ```
 - **`key`** names the object a request is: a starlark script, one line or many, handed `req`, `re` and `out` as an
   egress `when` is, that calls `out.key(<name>)`. one that names nothing passes the request on to the next entry.
   without a `key` the key is the url.

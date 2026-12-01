@@ -164,9 +164,6 @@ func (r RawEntry) Parse() (Entry, error) {
 	if e.Methods() != nil {
 		return Entry{}, errors.New("a method has no place in a cache entry: a cache keeps answers to GET")
 	}
-	if r.When != "" {
-		return Entry{}, errors.New("a when on a cache entry is not taken yet")
-	}
 	out := Entry{Raw: r, e: e}
 	if r.Key != "" {
 		if out.key, err = starlib.CompileScript("key", r.Key, "req", "re", "out"); err != nil {

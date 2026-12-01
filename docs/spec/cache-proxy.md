@@ -646,7 +646,8 @@ the strict snap (`snap.md`) runs docker and local lxd, and the cache needs nothi
 3. `--cache-dir`, its lock, and the check across runs. as built: on `pats run` only, since judge and score start no cache
    yet. the probe is the first cache's hold, which each other cache must be refused, so it is made only when two
    places share the directory.
-4. `when` and `key`, with `egress-when.md`.
+4. `when` and `key`, with `egress-when.md`. as built: `key` came with step 1 and `when` here. every `when` and `key`
+   asked about one request spends from one step budget, the egress `when`'s per request.
 
 ## later
 
