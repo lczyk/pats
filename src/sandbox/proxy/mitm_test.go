@@ -712,3 +712,46 @@ func TestMitmIdle(t *testing.T) {
 	_, err = br.ReadByte()
 	assert.ErrorIs(t, err, io.EOF)
 }
+
+// a leaf never outlives its CA, and one near its end is minted again while
+// its CA lives on.
+func TestLeafLife(t *testing.T) {
+	signer := func(life time.Duration) *Signer {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA"},
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(life),
+			KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		require.NoError(t, err)
+		kd, _ := x509.MarshalECPrivateKey(key)
+		s, err := NewSigner(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+			string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd})))
+		require.NoError(t, err)
+		return s
+	}
+
+	short := signer(3 * time.Hour)
+	c, err := short.leaf("a.test")
+	require.NoError(t, err)
+	assert.That(t, !c.Leaf.NotAfter.After(short.caX.NotAfter), "leaf %v outlives its CA %v", c.Leaf.NotAfter, short.caX.NotAfter)
+
+	long := signer(72 * time.Hour)
+	c, err = long.leaf("a.test")
+	require.NoError(t, err)
+	again, _ := long.leaf("a.test")
+	assert.That(t, again == c, "a fresh leaf is reused")
+	c.Leaf.NotAfter = time.Now().Add(10 * time.Minute) // near its end
+	renewed, err := long.leaf("a.test")
+	require.NoError(t, err)
+	assert.That(t, renewed != c, "a leaf near its end is minted again")
+	assert.That(t, time.Until(renewed.Leaf.NotAfter) > leafLife-time.Minute, "%v", renewed.Leaf.NotAfter)
+
+	// a leaf that ends with its CA is kept: a new one could last no longer.
+	c, err = short.leaf("b.test")
+	require.NoError(t, err)
+	end := time.Now().Add(10 * time.Minute)
+	c.Leaf.NotAfter, short.caX.NotAfter = end, end
+	kept, _ := short.leaf("b.test")
+	assert.That(t, kept == c)
+}
