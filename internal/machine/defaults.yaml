@@ -327,12 +327,11 @@ caches:
     request: |
       parts = req.path.split("/")
       root = parts[1] if len(parts) > 1 else ""   # ubuntu, ubuntu-ports, debian: one archive each
-      i = req.path.find("/pool/")
       m = re.search(r"/by-hash/SHA256/([0-9a-f]{64})$", req.path)
-      if req.query:
+      if req.query or "/../" in req.path or "//" in req.path:
           pass                                     # a query is the asker's
-      elif i >= 0:
-          out.object(root + " " + req.path[i + 1:], fixed = True)
+      elif len(parts) > 3 and parts[2] == "pool":
+          out.object(root + " " + "/".join(parts[2:]), fixed = True)
       elif m:
           out.object("by-hash " + m[1], fixed = True, digest = "sha256:" + m[1], index = "/binary-" in req.path)
       elif re.search(r"/binary-[^/]+/Packages(\.(gz|xz|bz2))?$", req.path):
@@ -382,7 +381,7 @@ caches:
           for v in doc.get("versions", {}).values():
               d = v.get("dist", {}) if type(v) == "dict" else {}
               t = d.get("tarball", "")
-              s = t.find("/", len("https://"))
+              s = len("https://registry.npmjs.org") if t.startswith("https://registry.npmjs.org/") else -1
               digest = ""
               for part in d.get("integrity", "").split(" "):
                   if part.startswith("sha512-"):

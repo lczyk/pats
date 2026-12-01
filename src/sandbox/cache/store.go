@@ -34,6 +34,7 @@ type Head struct {
 	Name     string `json:"name,omitempty"`
 	Fixed    bool   `json:"fixed,omitempty"`
 	Verified bool   `json:"verified,omitempty"`
+	Digest   string `json:"digest,omitempty"` // what it was verified against
 }
 
 // Object is a stored object, open for reading. the caller closes it.

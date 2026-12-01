@@ -893,6 +893,15 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 				s.fetchAndStore(w, req, sc, key, line, release, nil, false, keep, info)
 				return
 			}
+			// a fixed object's bytes answer to its digest, whatever its
+			// origin says of its validators.
+			if d := s.fixedDigest(info, stale.Head); d != "" && !s.matches(stale, d) {
+				stale.Close()
+				_ = s.store.Remove(key)
+				idle.Stop()
+				s.fetchAndStore(w, req, sc, key, line, release, nil, false, keep, info)
+				return
+			}
 			obj, err := s.store.Remark(key, s.cfg.Mark, stale)
 			if err != nil {
 				s.diskFull()
@@ -1025,6 +1034,12 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		Stored: time.Now(), FetchMS: fetchMS, Mark: s.cfg.Mark}
 	if info.kind != nil {
 		head.Kind, head.Name, head.Fixed, head.Verified = info.kind.ns, info.name, fixed, v != nil
+		if v != nil {
+			head.Digest = v.want
+			// a digest the request named is the name's: an index that says
+			// otherwise, in this run or a later one, is a conflict.
+			_, _ = s.store.Learn(info.kind.ns, map[string]string{info.name: v.want})
+		}
 	}
 	put, err := ow.Commit(head)
 	if err != nil {
@@ -1057,8 +1072,42 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 	_ = rc.SetWriteDeadline(time.Time{})
 	line.Result, line.FetchMS, line.Bytes = "miss", fetchMS, sent
 	if info.index && info.kind != nil {
-		go s.learnFrom(info, key, req.URL, line.Pair)
+		go func() {
+			learning <- struct{}{}
+			defer func() { <-learning }()
+			s.learnFrom(info, key, req.URL, line.Pair)
+		}()
 	}
+}
+
+// learning bounds how many indexes are read at once.
+var learning = make(chan struct{}, 4)
+
+// fixedDigest is the digest a fixed object's bytes must hash to: the
+// request's, else the one learned for its name. "" when it is no fixed
+// object, or none is known.
+func (s *Server) fixedDigest(info reqInfo, h Head) string {
+	if info.kind == nil || !info.fixed {
+		return ""
+	}
+	if info.digest != "" {
+		c, _, _ := parseDigest(info.digest)
+		return c
+	}
+	if d := s.store.Digest(info.kind.ns, info.name); d != conflict {
+		return d
+	}
+	return ""
+}
+
+// matches hashes an object's body against d.
+func (s *Server) matches(obj *Object, d string) bool {
+	v := newVerifier(d)
+	if v == nil {
+		return false
+	}
+	_, err := io.Copy(v, io.NewSectionReader(obj.Body, 0, obj.Head.Size))
+	return err == nil && v.ok()
 }
 
 // learnFrom runs a kind's index script over an index object just stored, and
@@ -1097,8 +1146,14 @@ func (s *Server) keptFixed(key string, obj *Object) (*Object, bool) {
 		return nil, false
 	}
 	d := s.store.Digest(h.Kind, h.Name)
-	if d == conflict {
+	if d == conflict || (h.Verified && d != "" && d != h.Digest) {
+		// two digests for one name: the bytes in place may be either's, and
+		// no check of them by their validators can say which.
 		obj.Close()
+		_ = s.store.Remove(key)
+		if d != conflict {
+			_ = s.store.markConflict(h.Kind, h.Name)
+		}
 		return nil, false
 	}
 	if !h.Verified {
@@ -1113,7 +1168,7 @@ func (s *Server) keptFixed(key string, obj *Object) (*Object, bool) {
 			_ = s.store.markConflict(h.Kind, h.Name)
 			return nil, false
 		}
-		obj.Head.Verified = true
+		obj.Head.Verified, obj.Head.Digest = true, v.want
 	}
 	kept, err := s.store.Remark(key, s.cfg.Mark, obj)
 	if err != nil {

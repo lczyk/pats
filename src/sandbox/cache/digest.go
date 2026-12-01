@@ -192,6 +192,9 @@ func (s *Store) Learn(ns string, learned map[string]string) (conflicts int, err 
 // markConflict marks a name a conflict: a stored object that does not hash to
 // its learned digest.
 func (s *Store) markConflict(ns, objName string) error {
+	if strings.ContainsAny(objName, "\t\n") {
+		return nil
+	}
 	s.dmu.Lock()
 	defer s.dmu.Unlock()
 	s.book(ns).seen[objName] = conflict
@@ -269,7 +272,8 @@ func (k *Kind) learnIndex(body io.Reader, host, path string) (map[string]string,
 		return nil, 0, err
 	}
 	defer done()
-	sc := bufio.NewScanner(io.LimitReader(r, indexBytesMax))
+	lim := &io.LimitedReader{R: r, N: indexBytesMax + 1}
+	sc := bufio.NewScanner(lim)
 	sc.Buffer(make([]byte, 64<<10), indexLineMax)
 	root := ""
 	if parts := strings.SplitN(strings.TrimPrefix(path, "/"), "/", 2); len(parts) > 0 {
@@ -291,6 +295,9 @@ func (k *Kind) learnIndex(body io.Reader, host, path string) (map[string]string,
 		if err != nil {
 			return nil, err
 		}
+		if had, ok := learned[n]; ok && had != c {
+			c = conflict // one index, two digests for a name
+		}
 		learned[n] = c
 		return starlark.None, nil
 	})
@@ -309,6 +316,9 @@ func (k *Kind) learnIndex(body io.Reader, host, path string) (map[string]string,
 	}
 	if err := sc.Err(); err != nil {
 		return nil, failed, err // a body cut short teaches nothing
+	}
+	if lim.N <= 0 {
+		return nil, failed, fmt.Errorf("an index past %d bytes teaches nothing", int64(indexBytesMax))
 	}
 	return learned, failed, nil
 }

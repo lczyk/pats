@@ -277,9 +277,54 @@ func TestKindDigestConflict(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	assert.That(t, strings.HasPrefix(ls[len(ls)-1].Reason, "digest-conflict"), "%v", results(ls))
+	// the object goes with its name's trust: no 304 brings it back.
 	r2 := newKindRun(t, dir, "run2", false, e)
 	r2.get(o.URL + "/ubuntu/pool/h.deb")
-	assert.EqualArrays(t, r2.results(1), []string{"checked"})
+	assert.EqualArrays(t, r2.results(1), []string{"miss"})
+}
+
+// one index naming a file twice with two digests teaches a conflict.
+func TestKindIndexTwoDigests(t *testing.T) {
+	k, err := debSpec("a.test").Compile()
+	require.NoError(t, err)
+	body := "Filename: pool/x.deb\nSHA256: " + strings.Repeat("a", 64) + "\n\nFilename: pool/x.deb\nSHA256: " + strings.Repeat("b", 64) + "\n"
+	got, _, err := k.LearnIndex(strings.NewReader(body), "http://a.test/ubuntu/dists/x/Packages")
+	require.NoError(t, err)
+	assert.Equal(t, got["ubuntu pool/x.deb"], conflict)
+}
+
+// a truncated compressed index teaches nothing.
+func TestKindIndexTruncated(t *testing.T) {
+	k, err := debSpec("a.test").Compile()
+	require.NoError(t, err)
+	b := gz(t, strings.Repeat("Filename: pool/x.deb\nSHA256: "+strings.Repeat("a", 64)+"\n\n", 2000))
+	_, _, err = k.LearnIndex(bytes.NewReader(b[:len(b)/2]), "http://a.test/ubuntu/dists/x/Packages.gz")
+	assert.That(t, err != nil, "a cut stream learned")
+}
+
+// an object verified against its path's digest, which an index later
+// contradicts, is not served unchecked.
+func TestKindVerifiedThenContradicted(t *testing.T) {
+	b := []byte("by hash")
+	h := sum256(b)
+	o := newFileOrigin(t, map[string][]byte{"/ubuntu/f/" + h: b,
+		"/ubuntu/dists/x/binary-amd64/Packages.gz": gz(t, "Filename: f/"+h+"\nSHA256: "+strings.Repeat("c", 64)+"\n")})
+	spec := debSpec(o.host())
+	spec.Request = `
+parts = req.path.split("/")
+if "/f/" in req.path:
+    out.object(parts[1] + " f/" + parts[-1], fixed = True, digest = "sha256:" + parts[-1])
+elif req.path.endswith("/Packages.gz"):
+    out.object(req.host + req.path, index = True)
+`
+	dir := t.TempDir()
+	r := newKindRun(t, dir, "run1", false, kindEntry(spec))
+	r.get(o.URL + "/ubuntu/f/" + h)
+	r.get(o.URL + "/ubuntu/dists/x/binary-amd64/Packages.gz")
+	r.results(3)
+	r2 := newKindRun(t, dir, "run2", false, kindEntry(spec))
+	r2.get(o.URL + "/ubuntu/f/" + h)
+	assert.EqualArrays(t, r2.results(1), []string{"miss"})
 }
 
 // an object stored unverified, served in a later run once its digest is
@@ -405,3 +450,25 @@ func TestKindEntries(t *testing.T) {
 }
 
 func yamlUnmarshal(src string, v any) error { return yaml.Unmarshal([]byte(src), v) }
+
+// under --cache-refresh a 304 does not vouch for a fixed object's bytes: its
+// digest does.
+func TestKindCheckedAgainstDigest(t *testing.T) {
+	deb := []byte("a deb")
+	o := newFileOrigin(t, map[string][]byte{"/ubuntu/pool/h.deb": deb})
+	dir := t.TempDir()
+	e := kindEntry(debSpec(o.host()))
+	r := newKindRun(t, dir, "run1", false, e)
+	r.get(o.URL + "/ubuntu/pool/h.deb") // no digest known: stored unverified
+	o.set("/ubuntu/dists/a/binary-amd64/Packages.gz", gz(t, "Filename: pool/h.deb\nSHA256: "+sum256([]byte("else"))+"\n"))
+	r.get(o.URL + "/ubuntu/dists/a/binary-amd64/Packages.gz")
+	r.results(3)
+	r2 := newKindRun(t, dir, "run2", true, e)
+	resp, err := r2.c.Get(o.URL + "/ubuntu/pool/h.deb")
+	if err == nil {
+		io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+	rs := r2.results(1)
+	assert.Equal(t, rs[0], "bypass/digest", "%v", rs)
+}
