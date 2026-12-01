@@ -62,6 +62,9 @@ type Config struct {
 	// be refused, or the two mounts carry no lock between them.
 	ProbeHold string `json:"probe_hold,omitempty"`
 	Probe     string `json:"probe,omitempty"`
+	// Refresh makes the run treat no object as fixed: everything of an
+	// earlier run is checked (--cache-refresh).
+	Refresh bool `json:"refresh,omitempty"`
 	// Hello names a file the cache writes under tmp/ once it is up, for pats
 	// to see who it comes out as on the machine.
 	Hello string `json:"hello,omitempty"`
@@ -226,6 +229,14 @@ type Line struct {
 	// Error is what the origin's or the store's trouble said, for a failed
 	// fetch and for the write that stopped the storing.
 	Error string `json:"error,omitempty"`
+	// Kind is the cache kind that named the object, and Verified whether a
+	// fixed object's bytes matched a digest known for it.
+	Kind     string `json:"kind,omitempty"`
+	Verified *bool  `json:"verified,omitempty"`
+	// Learned and Failed are an index's: the digests it taught and the lines
+	// its script failed on.
+	Learned int `json:"learned,omitempty"`
+	Failed  int `json:"failed,omitempty"`
 }
 
 func (s *Server) record(l Line) {
@@ -375,7 +386,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 		s.record(line)
 	}
 
-	key, by, ask, why := s.walk(sc, q, req.URL)
+	key, by, info, ask, why := s.walk(sc, q, req.URL)
 	if by == nil {
 		if why != "" {
 			line.Result, line.Reason = "bypass", why
@@ -385,6 +396,9 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 		return
 	}
 	line.Key = key
+	if info.kind != nil {
+		line.Kind = info.kind.Spec.Name
+	}
 	defer finish()
 	if req.Method != http.MethodGet && req.Method != http.MethodHead {
 		line.Result, line.Reason = "bypass", "method"
@@ -404,7 +418,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 		s.pass(w, req, sc, &line)
 		return
 	}
-	if _, ok := req.Header["Cookie"]; ok {
+	if _, ok := req.Header["Cookie"]; ok || (info.kind != nil && info.kind.credential(req.Header)) {
 		line.Result, line.Reason = "bypass", "credentials"
 		s.pass(w, req, sc, &line)
 		return
@@ -429,7 +443,10 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 				s.answer(w, req, obj, &line, "hit")
 				return
 			}
-			obj.Close()
+			if kept, ok := s.keptFixed(key, obj); ok {
+				s.answer(w, req, kept, &line, "kept")
+				return
+			}
 		}
 		if req.Method == http.MethodHead {
 			line.Result, line.Reason = "bypass", "head"
@@ -496,12 +513,22 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 					s.answer(w, req, obj, &line, "shared")
 					return
 				}
-				// checked only by the url it came from, and only with a
-				// validator: otherwise fetched plain, and replaced.
-				if obj.Head.URL == req.URL.String() && validators(obj.Head.Header) != nil {
-					stale = obj
+				if kept, ok := s.keptFixed(key, obj); ok {
+					release()
+					s.answer(w, req, kept, &line, "kept")
+					return
+				}
+				// keptFixed closed it: an earlier run's object, checked only by
+				// the url it came from, and only with a validator: otherwise
+				// fetched plain, and replaced.
+				if obj, err := s.store.Get(key); err == nil {
+					if obj.Head.URL == req.URL.String() && validators(obj.Head.Header) != nil {
+						stale = obj
+					} else {
+						obj.Close()
+					}
 				} else {
-					obj.Close()
+					had = false // a fixed object that failed its digest is gone
 				}
 			}
 			if full {
@@ -512,7 +539,7 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 				s.pass(w, req, sc, &line)
 				return
 			}
-			s.fetchAndStore(w, req, sc, key, &line, release, stale, had, keeper(by, q, ask))
+			s.fetchAndStore(w, req, sc, key, &line, release, stale, had, keeper(by, q, ask), info)
 			if had && line.Result == "miss" {
 				line.Result = "replaced" // an earlier run's object, fetched again
 			}
@@ -545,70 +572,92 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 }
 
 // walk asks the scope's entries in order: the first that covers the request
-// names its key, and is by. why is a failure that ended the walk. ask is the
-// request's budget, for what by is asked later.
-func (s *Server) walk(sc *scope, q proxy.Req, u *url.URL) (key string, by *Entry, ask *proxy.Asking, why string) {
+// names its key, and is by. why is a failure that ended the walk. info is
+// what a kind said of the request. ask is the request's budget, for what by is
+// asked later.
+func (s *Server) walk(sc *scope, q proxy.Req, u *url.URL) (key string, by *Entry, info reqInfo, ask *proxy.Asking, why string) {
 	ask = proxy.NewAsking()
 	for i := range sc.entries {
 		e := &sc.entries[i]
+		if e.kind != nil {
+			if !e.kind.covers(q) {
+				continue
+			}
+			got, err := e.kind.asked(q, u.String(), ask.Budget())
+			if err != nil {
+				return "", nil, got, ask, "kind-error"
+			}
+			if got.skip {
+				return "", nil, got, ask, ""
+			}
+			n := got.name
+			if n == "" {
+				n = defaultKey(q, u)
+			}
+			return "kind:" + e.kind.ns + ":" + n, e, got, ask, ""
+		}
 		ok, werr := e.e.AdmitsWith(q, ask)
 		if werr != "" {
-			return "", nil, ask, "when-error"
+			return "", nil, info, ask, "when-error"
 		}
 		if !ok {
 			continue
 		}
 		if e.key == nil {
-			return defaultKey(q, u), e, ask, ""
+			return defaultKey(q, u), e, info, ask, ""
 		}
 		k := &starlib.Once{Name: "out.key"}
 		out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"key": k.Builtin()})
 		if err := e.key.Run(starlark.StringDict{"req": proxy.ReqValue(q), "re": starlib.Re, "out": out}, ask.Budget()); err != nil {
-			return "", nil, ask, "key-error"
+			return "", nil, info, ask, "key-error"
 		}
 		if !k.Called {
 			continue // not this one
 		}
 		name, ok := k.Value.(starlark.String)
 		if !ok || len(name) == 0 || len(name) > 1024 {
-			return "", nil, ask, "key-error"
+			return "", nil, info, ask, "key-error"
 		}
-		return "key:" + hashText(e.Raw.Key) + ":" + string(name), e, ask, ""
+		return "key:" + hashText(e.Raw.Key) + ":" + string(name), e, info, ask, ""
 	}
-	return "", nil, ask, ""
+	return "", nil, info, ask, ""
 }
 
-// keeper says why an answer to q may not be kept, or "": the fixed rules,
-// and over them the store of the entry that covers q.
-func keeper(by *Entry, q proxy.Req, ask *proxy.Asking) func(*http.Response) string {
-	return func(resp *http.Response) string {
+// keeper says why an answer to q may not be kept, or "", and the headers to
+// drop from what is stored: the fixed rules, and over them the store of the
+// entry or the response of the kind that covers q.
+func keeper(by *Entry, q proxy.Req, ask *proxy.Asking) func(*http.Response) (string, []string) {
+	return func(resp *http.Response) (string, []string) {
 		why := storable(resp)
+		if by.kind != nil {
+			return by.kind.answered(q, resp, why, ask.Budget())
+		}
 		if by.store == nil || (why != "" && !storeMayKeep[why]) {
-			return why
+			return why, nil
 		}
 		st := &starlib.Once{Name: "out.store"}
 		out := starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{"store": st.Builtin()})
 		err := by.store.Run(starlark.StringDict{"req": proxy.ReqValue(q), "resp": proxy.RespValue(resp.StatusCode, resp.Header), "re": starlib.Re, "out": out}, ask.Budget())
 		if err != nil {
-			return "store-error"
+			return "store-error", nil
 		}
 		if !st.Called {
-			return why // nothing said: the fixed rules
+			return why, nil // nothing said: the fixed rules
 		}
 		keep, ok := st.Value.(starlark.Bool)
 		switch {
 		case !ok:
-			return "store-error"
+			return "store-error", nil
 		case !bool(keep):
-			return "store"
+			return "store", nil
 		}
-		return ""
+		return "", nil
 	}
 }
 
 // storeMayKeep are the fixed rules an entry's store may keep an answer past.
 // a status, a trailer and a body cut short are not: only a whole 200 is kept.
-var storeMayKeep = map[string]bool{"set-cookie": true, "no-store": true, "vary": true}
+var storeMayKeep = map[string]bool{"vary": true}
 
 func hashText(s string) string {
 	sum := sha256.Sum256([]byte(s))
@@ -765,17 +814,16 @@ func validators(h http.Header) http.Header {
 
 var mootVary = map[string]bool{"Accept-Encoding": true, "Authorization": true, "Cookie": true, "Origin": true}
 
-// storable says why an answer may not be kept, or "" when it may.
+// storable says why an answer may not be kept, or "" when it may. a listed
+// host is one the config says serves public files, so a Set-Cookie and a
+// no-store keep nothing out: a request that carries a credential never
+// reaches the store, and a cookie is never stored.
 func storable(resp *http.Response) string {
 	switch {
 	case resp.StatusCode != http.StatusOK:
 		return "status"
 	case len(resp.Trailer) > 0:
 		return "trailer" // an object is kept and replayed without them
-	case len(resp.Header.Values("Set-Cookie")) > 0:
-		return "set-cookie"
-	case strings.Contains(strings.ToLower(strings.Join(resp.Header.Values("Cache-Control"), ",")), "no-store"):
-		return "no-store"
 	}
 	// a field no stored request carries makes no difference to what is
 	// stored: Authorization, Cookie and Origin send a request past the
@@ -805,7 +853,7 @@ var clientStall = 30 * time.Second
 // they arrive and puts the object in place before it sends the last of them:
 // a request never has the whole object while the directory has not
 // (docs/spec/fizz/cache_hold.fizz).
-func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func(), stale *Object, had bool, keep func(*http.Response) string) {
+func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func(), stale *Object, had bool, keep func(*http.Response) (string, []string), info reqInfo) {
 	start := time.Now()
 	// the fetch is the waiting requests' too: its first asker going away
 	// does not end it. an origin silent for fetchIdle, for its head or
@@ -836,13 +884,13 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		switch resp.StatusCode {
 		case http.StatusNotModified:
 			resp.Body.Close()
-			if why := keep(&http.Response{StatusCode: http.StatusOK, Header: resp.Header}); why != "" {
+			if why, _ := keep(&http.Response{StatusCode: http.StatusOK, Header: resp.Header}); why != "" {
 				// a 304 saying what would keep a 200 out: the object goes,
 				// and the request is made again as any miss.
 				stale.Close()
 				_ = s.store.Remove(key)
 				idle.Stop()
-				s.fetchAndStore(w, req, sc, key, line, release, nil, false, keep)
+				s.fetchAndStore(w, req, sc, key, line, release, nil, false, keep, info)
 				return
 			}
 			obj, err := s.store.Remark(key, s.cfg.Mark, stale)
@@ -858,7 +906,7 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		}
 		stale.Close()
 	}
-	why := keep(resp)
+	why, strip := keep(resp)
 	if had {
 		// an earlier run's object, checked or fetched plain: one its origin
 		// withdrew, or no longer lets be kept, goes, so no later 304 brings
@@ -884,6 +932,21 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		s.relay(w, resp, header, line)
 		return
 	}
+	// a fixed object is hashed as it comes, and checked against the digest
+	// known for it before it is put in place.
+	fixed, digest := info.fixed, info.digest
+	if fixed && digest == "" && info.kind != nil {
+		switch d := s.store.Digest(info.kind.ns, info.name); d {
+		case conflict:
+			fixed = false
+		default:
+			digest = d
+		}
+	}
+	var v *verifier
+	if fixed && digest != "" {
+		v = newVerifier(digest)
+	}
 	for k, v := range header {
 		w.Header()[k] = v
 	}
@@ -900,6 +963,9 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		idle.Reset(fetchIdle)
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			if v != nil {
+				v.Write(buf[:n])
+			}
 			if _, werr := ow.Write(buf[:n]); werr != nil {
 				s.diskFull()
 				ow.Abort()
@@ -934,15 +1000,33 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 		panic(http.ErrAbortHandler)
 	}
 	fetchMS := time.Since(start).Milliseconds()
-	// a cookie is its first asker's alone: an entry's store may keep the
-	// answer, never the cookie for the next one.
-	kept := header
-	if len(kept.Values("Set-Cookie")) > 0 {
-		kept = kept.Clone()
-		kept.Del("Set-Cookie")
+	if v != nil {
+		ok := v.ok()
+		line.Verified = &ok
+		if !ok {
+			// the bytes are not what the name says: nothing is put in place,
+			// and every request on the fetch is cut short.
+			ow.Abort()
+			line.Result, line.Reason, line.Bytes = "bypass", "digest", sent
+			line.Error = "the bytes do not hash to " + v.want
+			panic(http.ErrAbortHandler)
+		}
+	} else if fixed {
+		no := false
+		line.Verified = &no
 	}
-	put, err := ow.Commit(Head{Status: resp.StatusCode, Header: kept, URL: req.URL.String(),
-		Stored: time.Now(), FetchMS: fetchMS, Mark: s.cfg.Mark})
+	// a cookie is its first asker's alone, and a kind may drop more.
+	kept := header.Clone()
+	kept.Del("Set-Cookie")
+	for _, h := range strip {
+		kept.Del(h)
+	}
+	head := Head{Status: resp.StatusCode, Header: kept, URL: req.URL.String(),
+		Stored: time.Now(), FetchMS: fetchMS, Mark: s.cfg.Mark}
+	if info.kind != nil {
+		head.Kind, head.Name, head.Fixed, head.Verified = info.kind.ns, info.name, fixed, v != nil
+	}
+	put, err := ow.Commit(head)
 	if err != nil {
 		s.diskFull()
 		line.Result, line.Reason, line.Bytes, line.Error = "bypass", "disk-full", sent, cutError(err)
@@ -972,6 +1056,70 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 	}
 	_ = rc.SetWriteDeadline(time.Time{})
 	line.Result, line.FetchMS, line.Bytes = "miss", fetchMS, sent
+	if info.index && info.kind != nil {
+		go s.learnFrom(info, key, req.URL, line.Pair)
+	}
+}
+
+// learnFrom runs a kind's index script over an index object just stored, and
+// keeps the digests it names.
+func (s *Server) learnFrom(info reqInfo, key string, u *url.URL, pair string) {
+	obj, err := s.store.Get(key)
+	if err != nil {
+		return
+	}
+	defer obj.Close()
+	start := time.Now()
+	learned, failed, err := info.kind.learnIndex(obj.Body, u.Hostname(), u.Path)
+	line := Line{Pair: pair, Method: "INDEX", URL: u.Redacted(), Key: key, Kind: info.kind.Spec.Name,
+		Result: "index", Learned: len(learned), Failed: failed}
+	if err != nil {
+		line.Result, line.Error, line.Learned = "bypass", cutError(err), 0
+		line.Reason = "index"
+	} else if conflicts, err := s.store.Learn(info.kind.ns, learned); err != nil {
+		line.Error = cutError(err)
+	} else if conflicts > 0 {
+		line.Reason = fmt.Sprintf("digest-conflict:%d", conflicts)
+	}
+	line.TS = start.UTC().Format("2006-01-02T15:04:05.000Z07:00")
+	line.MS = time.Since(start).Milliseconds()
+	s.record(line)
+}
+
+// keptFixed serves an earlier run's object with no request when its kind
+// marked it fixed and its bytes were verified, or verify now against a digest
+// learned since: the object, re-marked this run's. it takes obj, and closes
+// it when it is not kept.
+func (s *Server) keptFixed(key string, obj *Object) (*Object, bool) {
+	h := obj.Head
+	if s.cfg.Refresh || !h.Fixed || h.Kind == "" {
+		obj.Close()
+		return nil, false
+	}
+	d := s.store.Digest(h.Kind, h.Name)
+	if d == conflict {
+		obj.Close()
+		return nil, false
+	}
+	if !h.Verified {
+		v := newVerifier(d)
+		if v == nil {
+			obj.Close()
+			return nil, false
+		}
+		if _, err := io.Copy(v, io.NewSectionReader(obj.Body, 0, h.Size)); err != nil || !v.ok() {
+			obj.Close()
+			_ = s.store.Remove(key)
+			_ = s.store.markConflict(h.Kind, h.Name)
+			return nil, false
+		}
+		obj.Head.Verified = true
+	}
+	kept, err := s.store.Remark(key, s.cfg.Mark, obj)
+	if err != nil {
+		return nil, false
+	}
+	return kept, true
 }
 
 func (s *Server) relay(w http.ResponseWriter, resp *http.Response, header http.Header, line *Line) {
@@ -1013,6 +1161,12 @@ func (s *Server) Size() int64 { return s.store.Size() }
 // entry of its names the host there.
 func (sc *scope) terminates(host string, port uint16) bool {
 	for _, e := range sc.entries {
+		if e.kind != nil {
+			if e.kind.terminates(host, port) {
+				return true
+			}
+			continue
+		}
 		if e.e.URL() && e.e.Covers(host, port) {
 			return true
 		}
@@ -1022,7 +1176,7 @@ func (sc *scope) terminates(host string, port uint16) bool {
 
 func (sc *scope) terminatesAny() bool {
 	for _, e := range sc.entries {
-		if e.e.URL() {
+		if e.URL() {
 			return true
 		}
 	}

@@ -102,7 +102,7 @@ func Overlay(over []byte, path string) (*Tables, error) {
 			typ, ok := machineTables[table.Value]
 			switch {
 			case !ok:
-				add(table.Line, "unknown table %q (clis, harnesses)", table.Value)
+				add(table.Line, "unknown table %q (clis, harnesses, caches)", table.Value)
 				continue
 			case isNull(entries):
 				continue

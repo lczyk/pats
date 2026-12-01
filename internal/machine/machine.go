@@ -19,6 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/lczyk/pats/internal/parse"
+	"github.com/lczyk/pats/src/sandbox/cache"
 	"github.com/lczyk/pats/src/sandbox/proxy"
 )
 
@@ -196,6 +197,8 @@ var Catalogues = map[string]bool{"openrouter": true}
 type Tables struct {
 	CLIs      map[string]*CLI     `yaml:"clis"`
 	Harnesses map[string]*Harness `yaml:"harnesses"`
+	// Caches are the cache kinds (docs/spec/cache-kinds.md).
+	Caches map[string]*cache.KindSpec `yaml:"caches,omitempty"`
 
 	// Path is where the machine's file is looked for, and Found whether it
 	// is there. Changes and Adds are what it does to the defaults, as dotted
@@ -241,6 +244,15 @@ func Defaults() *Tables {
 var tableTypes = map[string]reflect.Type{
 	"clis":      reflect.TypeOf(CLI{}),
 	"harnesses": reflect.TypeOf(Harness{}),
+	"caches":    reflect.TypeOf(cache.KindSpec{}),
+}
+
+// Kind is the cache kind named name, nil when there is none.
+func (t *Tables) Kind(name string) *cache.KindSpec {
+	if t == nil {
+		return nil
+	}
+	return t.Caches[name]
 }
 
 // HarnessKeys are the keys a harness entry takes.
@@ -267,7 +279,7 @@ func Parse(data []byte) (*Tables, error) {
 		table, entries := root.Content[i], root.Content[i+1]
 		typ, ok := tableTypes[table.Value]
 		if !ok {
-			errs = append(errs, fmt.Sprintf("line %d: unknown table %q (clis, harnesses)", table.Line, table.Value))
+			errs = append(errs, fmt.Sprintf("line %d: unknown table %q (clis, harnesses, caches)", table.Line, table.Value))
 			continue
 		}
 		if entries.Kind != yaml.MappingNode {
@@ -295,7 +307,7 @@ func Parse(data []byte) (*Tables, error) {
 
 // build decodes the tables from their yaml and checks them as a whole.
 func (t *Tables) build() error {
-	t.CLIs, t.Harnesses = nil, nil
+	t.CLIs, t.Harnesses, t.Caches = nil, nil, nil
 	if err := t.root.Decode(t); err != nil {
 		return err
 	}
@@ -485,6 +497,17 @@ func (t *Tables) check() error {
 					add("harnesses.%s: egress %s %q: a harness takes hosts only (a name, a .suffix, a host:port)", name, list.key, line)
 				}
 			}
+		}
+	}
+	for _, name := range sortedKeys(t.Caches) {
+		k := t.Caches[name]
+		if k == nil {
+			k = &cache.KindSpec{}
+			t.Caches[name] = k
+		}
+		k.Name = name
+		if err := k.Check(); err != nil {
+			add("caches.%s: %v", name, err)
 		}
 	}
 	if len(errs) > 0 {

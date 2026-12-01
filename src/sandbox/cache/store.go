@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -26,6 +27,13 @@ type Head struct {
 	Stored  time.Time   `json:"stored"`   // when
 	FetchMS int64       `json:"fetch_ms"` // how long the whole fetch took
 	Mark    string      `json:"mark"`     // the invocation that last fetched or checked it
+	// Kind is the namespace of the kind that named it, Name the name, Fixed
+	// whether the name is for these bytes forever, Verified whether they
+	// matched a digest known for them (docs/spec/cache-kinds.md).
+	Kind     string `json:"kind,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Fixed    bool   `json:"fixed,omitempty"`
+	Verified bool   `json:"verified,omitempty"`
 }
 
 // Object is a stored object, open for reading. the caller closes it.
@@ -42,6 +50,9 @@ func (o *Object) Close() error { return o.f.Close() }
 // reader sees an object whole or not at all.
 type Store struct {
 	Dir string
+
+	dmu   sync.Mutex
+	books map[string]*digestBook // learned digests, by kind namespace
 }
 
 // name is an object's file name: a hash of its key, so any key is one name.

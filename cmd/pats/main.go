@@ -104,18 +104,19 @@ func (c *InitCommand) Execute(args []string) error {
 
 // RunCommand runs the suites.
 type RunCommand struct {
-	Jobs     int      `long:"jobs" short:"j" default:"1" description:"max pairs to run in parallel; -1 for auto"`
-	Agents   []string `long:"agent" short:"a" description:"only run these agents or agent vectors (repeatable); default: all"`
-	Tasks    []string `long:"task" short:"t" description:"only run these tasks or task vectors (repeatable); default: all"`
-	Suites   []string `long:"suite" short:"S" description:"only run these suites or suite vectors (repeatable); default: all"`
-	Offline  bool     `long:"offline" description:"skip checking for newer upstream images and the openrouter model check"`
-	DryRun   bool     `long:"dry-run" short:"n" description:"list the pairs with a cost estimate from past runs, and run nothing"`
-	JSON     bool     `long:"json" description:"with -n: the list as one json object a line on stdout, the log on stderr"`
-	Repeat   int      `long:"repeat" short:"N" default:"1" description:"run the selection this many times, one run after another, each its own run dir"`
-	Budget   string   `long:"budget" value-name:"<usd|kind=value,...>" description:"stop starting pairs once a cap is reached, across every repeat: a cost in us dollars, or cost=, tokens= (e.g. 50M), tools=, turns=, time= (e.g. 2h, after preflight)"`
-	Strict   bool     `long:"strict-preflight" description:"fail the run when any agent fails its preflight, in place of running the others"`
-	CacheDir string   `long:"cache-dir" value-name:"<dir>" description:"keep what the cache fetched in this directory for the next run (env PATS_CACHE_DIR)"`
-	NoCache  bool     `long:"no-cache" description:"run with no cache at all, whatever --cache-dir or PATS_CACHE_DIR say"`
+	Jobs         int      `long:"jobs" short:"j" default:"1" description:"max pairs to run in parallel; -1 for auto"`
+	Agents       []string `long:"agent" short:"a" description:"only run these agents or agent vectors (repeatable); default: all"`
+	Tasks        []string `long:"task" short:"t" description:"only run these tasks or task vectors (repeatable); default: all"`
+	Suites       []string `long:"suite" short:"S" description:"only run these suites or suite vectors (repeatable); default: all"`
+	Offline      bool     `long:"offline" description:"skip checking for newer upstream images and the openrouter model check"`
+	DryRun       bool     `long:"dry-run" short:"n" description:"list the pairs with a cost estimate from past runs, and run nothing"`
+	JSON         bool     `long:"json" description:"with -n: the list as one json object a line on stdout, the log on stderr"`
+	Repeat       int      `long:"repeat" short:"N" default:"1" description:"run the selection this many times, one run after another, each its own run dir"`
+	Budget       string   `long:"budget" value-name:"<usd|kind=value,...>" description:"stop starting pairs once a cap is reached, across every repeat: a cost in us dollars, or cost=, tokens= (e.g. 50M), tools=, turns=, time= (e.g. 2h, after preflight)"`
+	Strict       bool     `long:"strict-preflight" description:"fail the run when any agent fails its preflight, in place of running the others"`
+	CacheDir     string   `long:"cache-dir" value-name:"<dir>" description:"keep what the cache fetched in this directory for the next run (env PATS_CACHE_DIR)"`
+	NoCache      bool     `long:"no-cache" description:"run with no cache at all, whatever --cache-dir or PATS_CACHE_DIR say"`
+	CacheRefresh bool     `long:"cache-refresh" description:"check every object of an earlier run with its origin, fixed ones too"`
 }
 
 func (r *RunCommand) Execute(args []string) error {
@@ -158,6 +159,7 @@ func (r *RunCommand) Execute(args []string) error {
 		Offline:         r.Offline,
 		CacheDir:        cacheDir,
 		NoCache:         r.NoCache,
+		CacheRefresh:    r.CacheRefresh,
 		Verbose:         len(opts.Verbose),
 	})
 	return err

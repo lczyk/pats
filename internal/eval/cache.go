@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/lczyk/pats/internal/config"
+	"github.com/lczyk/pats/internal/machine"
 	"github.com/lczyk/pats/src/sandbox"
 	"github.com/lczyk/pats/src/sandbox/cache"
 )
@@ -59,8 +60,22 @@ func policyName(sb config.Sandbox, t config.Task) string {
 // mirrors the sandbox: an open docker or podman sandbox reaches private
 // targets itself, an open lxd one has its bridge refuse them, and one with a
 // policy reaches them only with allow-private.
-func cachePolicy(sb config.Sandbox, t config.Task) cache.Policy {
-	p := cache.Policy{Entries: append(append([]cache.RawEntry{}, t.Cache...), sb.Cache...)}
+func cachePolicy(sb config.Sandbox, t config.Task, tables *machine.Tables) cache.Policy {
+	// a kind the task and its sandbox both name is the task's.
+	list := append([]cache.RawEntry{}, t.Cache...)
+	named := map[string]bool{}
+	for _, e := range t.Cache {
+		named[e.Kind] = e.Kind != ""
+	}
+	for _, e := range sb.Cache {
+		if e.Kind == "" || !named[e.Kind] {
+			list = append(list, e)
+		}
+	}
+	if resolved, err := config.ResolveKinds(tables, list); err == nil {
+		list = resolved
+	}
+	p := cache.Policy{Entries: list}
 	switch {
 	case sb.Egress.Set:
 		p.AllowPrivate = sb.Egress.AllowPrivate
@@ -75,7 +90,7 @@ func cachePolicy(sb config.Sandbox, t config.Task) cache.Policy {
 // startCaches starts a cache on each place some selected pair's sandbox
 // with a cache list runs on, before any sandbox of the place starts. nil
 // with none.
-func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPair, lg logw, dir string, off bool) (*runCache, error) {
+func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPair, lg logw, dir string, off, refresh bool) (*runCache, error) {
 	if off {
 		return nil, nil
 	}
@@ -112,11 +127,11 @@ func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPai
 		}
 		c := configs[key]
 		if c == nil {
-			c = &cache.Config{Secret: secret, Mark: mark, Shared: dir != "", Policies: map[string]cache.Policy{}}
+			c = &cache.Config{Secret: secret, Mark: mark, Shared: dir != "", Refresh: refresh, Policies: map[string]cache.Policy{}}
 			configs[key], places[key] = c, sb
 			order = append(order, key)
 		}
-		c.Policies[policyName(sb, tasks[p.Task])] = cachePolicy(sb, tasks[p.Task])
+		c.Policies[policyName(sb, tasks[p.Task])] = cachePolicy(sb, tasks[p.Task], cfg.Tables())
 	}
 	if len(configs) == 0 {
 		return nil, nil
@@ -316,7 +331,13 @@ func (rc *runCache) stop() {
 		writeCacheRecords(d)
 	}
 	if rc.dir != "" && len(rc.byPlace) > 0 {
-		rc.lg.info("cache dir %s holds %s", rc.dir, humanBytes((&cache.Store{Dir: rc.dir}).Size()))
+		kept := ""
+		rc.log.mu.Lock()
+		if rc.log.kept > 0 {
+			kept = fmt.Sprintf(", %d objects served unchecked (oldest %s)", rc.log.kept, time.Since(rc.log.oldest).Round(time.Minute))
+		}
+		rc.log.mu.Unlock()
+		rc.lg.info("cache dir %s holds %s%s", rc.dir, humanBytes((&cache.Store{Dir: rc.dir}).Size()), kept)
 	}
 	if rc.unlock != nil {
 		rc.unlock()
@@ -369,7 +390,7 @@ func writeCacheRecords(runDir string) {
 func (r *cacheRecord) add(ln cache.Line) {
 	r.Results[ln.Result]++
 	switch ln.Result {
-	case "hit", "shared", "checked":
+	case "hit", "shared", "checked", "kept":
 		r.Served += ln.Bytes
 	case "miss", "replaced", "bypass":
 		r.Fetched += ln.Bytes
@@ -384,6 +405,9 @@ type cacheLog struct {
 	mu    sync.Mutex
 	runs  map[string]string   // run name -> run dir
 	files map[string]*os.File // run dir -> its cache.log
+
+	kept   int       // objects served unchecked
+	oldest time.Time // when the oldest of them was stored
 }
 
 func newCacheLog() *cacheLog {
@@ -424,6 +448,12 @@ func (l *cacheLog) line(line []byte) {
 	run, _, _ := strings.Cut(ln.Pair, "/")
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if ln.Result == "kept" {
+		l.kept++
+		if t, err := time.Parse(time.RFC3339, ln.Stored); err == nil && (l.oldest.IsZero() || t.Before(l.oldest)) {
+			l.oldest = t
+		}
+	}
 	dir := l.runs[run]
 	if dir == "" {
 		return

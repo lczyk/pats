@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lczyk/pats/internal/machine"
 	"github.com/lczyk/pats/src/sandbox"
 	"github.com/lczyk/pats/src/sandbox/cache"
 	"github.com/lczyk/pats/src/sandbox/proxy"
@@ -203,7 +204,7 @@ func (c *Config) validateSandboxes(add func(string, ...any)) {
 			}
 		}
 		validateEgress(add, s)
-		validateCache(add, s)
+		validateCache(add, s, c.Tables())
 		validateNested(add, s)
 		for _, k := range sortedKeys(s.Env) {
 			switch {
@@ -336,7 +337,9 @@ func (c *Config) validateTaskEgress(add func(string, ...any)) {
 	tasks := map[string]Task{}
 	for _, t := range c.Tasks {
 		tasks[t.Name] = t
-		if _, err := cache.ParseList(t.Cache); err != nil {
+		if list, err := ResolveKinds(c.Tables(), t.Cache); err != nil {
+			add("task %q: %v", t.Name, err)
+		} else if _, err := cache.ParseList(list); err != nil {
 			add("task %q: %v", t.Name, err)
 		}
 		if !t.Egress.Set {
@@ -765,7 +768,7 @@ func (c *Config) validateKeyProxy(add func(string, ...any)) {
 
 // validateCache checks a sandbox's cache list. the drivers a cache runs under
 // are this step's: a container engine and lxd.
-func validateCache(add func(string, ...any), s Sandbox) {
+func validateCache(add func(string, ...any), s Sandbox, tables *machine.Tables) {
 	if s.Cache == nil {
 		return
 	}
@@ -773,7 +776,9 @@ func validateCache(add func(string, ...any), s Sandbox) {
 		add("sandbox %q: cache: an empty list caches nothing -- name the hosts, or leave the key out", s.Name)
 		return
 	}
-	if _, err := cache.ParseList(s.Cache); err != nil {
+	if list, err := ResolveKinds(tables, s.Cache); err != nil {
+		add("sandbox %q: %v", s.Name, err)
+	} else if _, err := cache.ParseList(list); err != nil {
 		add("sandbox %q: %v", s.Name, err)
 	}
 	switch s.Driver {
@@ -784,4 +789,28 @@ func validateCache(add func(string, ...any), s Sandbox) {
 	if s.Egress.None {
 		add("sandbox %q: cache with egress: none -- a sandbox with no network reaches no cache", s.Name)
 	}
+}
+
+// ResolveKinds fills each kind a cache list names with its entry of the
+// tables (docs/spec/cache-kinds.md). a kind the tables have not, or one named
+// twice, is an error.
+func ResolveKinds(tables *machine.Tables, list []cache.RawEntry) ([]cache.RawEntry, error) {
+	out := make([]cache.RawEntry, 0, len(list))
+	seen := map[string]bool{}
+	for _, e := range list {
+		if e.Kind != "" {
+			spec := tables.Kind(e.Kind)
+			if spec == nil {
+				return nil, fmt.Errorf("cache: no kind %q (pats cache kinds lists them)", e.Kind)
+			}
+			if seen[e.Kind] {
+				return nil, fmt.Errorf("cache: kind %q is named twice", e.Kind)
+			}
+			seen[e.Kind] = true
+			cp := *spec
+			e.Spec = &cp
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }

@@ -46,6 +46,7 @@ type Options struct {
 	Offline         bool     // skip the upstream checks, for a machine without a network
 	CacheDir        string   // --cache-dir: a store that outlives the run, absolute
 	NoCache         bool     // --no-cache: no cache at all
+	CacheRefresh    bool     // --cache-refresh: no object of an earlier run served unchecked
 	// DryRun lists the pairs with a cost estimate and stops before the first
 	// sandbox; JSON (with DryRun only) writes that list as json lines to
 	// JSONOut, while Out takes the log.
@@ -197,7 +198,7 @@ func Run(cfg *config.Config, opts Options) (_ string, err error) {
 	jobs := resolveJobs(opts.Jobs, func() int { return autoCPUs(ctx, cfg, pairs) })
 
 	// the caches, before any sandbox of their places starts.
-	rc, err := startCaches(ctx, cfg, pairs, lg, opts.CacheDir, opts.NoCache)
+	rc, err := startCaches(ctx, cfg, pairs, lg, opts.CacheDir, opts.NoCache, opts.CacheRefresh)
 	if err != nil {
 		return "", err
 	}

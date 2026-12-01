@@ -312,3 +312,138 @@ harnesses:
           text = "".join([c.get("text", "") for c in m.get("content", []) if c.get("type") == "text"])
           if text.strip():
               out.final(text)
+
+# cache kinds: what pats knows of an ecosystem's hosts and urls
+# (docs/spec/cache-kinds.md). a `cache:` list names one by its name.
+caches:
+  deb:
+    hosts:
+      - 'archive.ubuntu.com/**'
+      - '.archive.ubuntu.com/**'
+      - 'ports.ubuntu.com/**'
+      - 'security.ubuntu.com/**'
+      - 'deb.debian.org/**'
+      - 'security.debian.org/**'
+    request: |
+      parts = req.path.split("/")
+      root = parts[1] if len(parts) > 1 else ""   # ubuntu, ubuntu-ports, debian: one archive each
+      i = req.path.find("/pool/")
+      m = re.search(r"/by-hash/SHA256/([0-9a-f]{64})$", req.path)
+      if req.query:
+          pass                                     # a query is the asker's
+      elif i >= 0:
+          out.object(root + " " + req.path[i + 1:], fixed = True)
+      elif m:
+          out.object("by-hash " + m[1], fixed = True, digest = "sha256:" + m[1], index = "/binary-" in req.path)
+      elif re.search(r"/binary-[^/]+/Packages(\.(gz|xz|bz2))?$", req.path):
+          out.object(req.host + req.path, index = True)
+    index: |
+      if line == "":
+          state.clear()                            # a blank line ends a stanza
+      elif line.startswith("Filename: "):
+          state["file"] = line[len("Filename: "):]
+      elif line.startswith("SHA256: "):
+          state["sha"] = line[len("SHA256: "):]
+      if "file" in state and "sha" in state:
+          out.digest(index.root + " " + state["file"], "sha256:" + state["sha"])
+          state.clear()
+
+  pypi:
+    hosts:
+      - 'pypi.org/simple/**'
+      - 'files.pythonhosted.org/packages/**'
+    request: |
+      m = re.search(r"^/packages/([0-9a-f]{2})/([0-9a-f]{2})/([0-9a-f]{60})/[^/]+$", req.path)
+      if req.host == "files.pythonhosted.org":
+          if m and not req.query and req.path.endswith(".metadata"):
+              # a file's core metadata (pep 658) sits beside it, under the file's digest
+              out.object("file " + req.path, fixed = True)
+          elif m and not req.query:
+              out.object("file " + req.path, fixed = True, digest = "blake2b_256:" + m[1] + m[2] + m[3])
+      else:
+          # the index varies on Accept: its name says which
+          out.object(req.host + req.path + " " + req.headers.get("accept", ("",))[0])
+    response: |
+      out.store(True)
+
+  npm:
+    hosts:
+      - 'registry.npmjs.org/**'
+    request: |
+      if "/-/" in req.path and req.path.endswith(".tgz") and not req.query:
+          out.object("tarball " + req.path, fixed = True)
+      elif not req.query:
+          out.object(req.path + " " + req.headers.get("accept", ("",))[0], index = True)
+    response: |
+      out.store(True)
+    index: |
+      doc = json.decode(line, default = None)
+      if type(doc) == "dict":
+          for v in doc.get("versions", {}).values():
+              d = v.get("dist", {}) if type(v) == "dict" else {}
+              t = d.get("tarball", "")
+              s = t.find("/", len("https://"))
+              digest = ""
+              for part in d.get("integrity", "").split(" "):
+                  if part.startswith("sha512-"):
+                      digest = part
+              if not digest and d.get("shasum"):
+                  digest = "sha1:" + d["shasum"]
+              if s > 0 and digest:
+                  out.digest("tarball " + t[s:], digest)
+
+  crates:
+    hosts:
+      - 'index.crates.io/**'
+      - 'static.crates.io/crates/**'
+    request: |
+      m = re.search(r"^/crates/([^/]+)/([^/]+)\.crate$", req.path)
+      d = re.search(r"^/crates/([^/]+)/([^/]+)/download$", req.path)   # cargo's own form
+      if req.host == "static.crates.io":
+          if req.query:
+              pass
+          elif d:
+              out.object("crate " + d[1] + " " + d[2], fixed = True)
+          elif m and m[2].startswith(m[1] + "-"):
+              out.object("crate " + m[1] + " " + m[2][len(m[1]) + 1:], fixed = True)
+      elif req.path == "/config.json":
+          out.object(req.host + req.path)
+      else:
+          out.object(req.host + req.path, index = True)
+    index: |
+      doc = json.decode(line, default = None)
+      if type(doc) == "dict" and doc.get("name") and doc.get("vers") and doc.get("cksum"):
+          out.digest("crate " + doc["name"] + " " + doc["vers"], "sha256:" + doc["cksum"])
+
+  go:
+    hosts:
+      - 'proxy.golang.org/**'
+      - 'sum.golang.org/lookup/**'
+      - 'sum.golang.org/tile/**'
+    request: |
+      p = req.path
+      if req.query:
+          pass
+      elif req.host == "sum.golang.org":
+          # a partial tile (`<n>.p/<w>`) grows: only lookups and full tiles are fixed
+          if p.startswith("/lookup/") or (p.startswith("/tile/") and ".p/" not in p):
+              out.object(req.host + p, fixed = True)
+      elif re.search(r"/@v/[^/]+\.(mod|zip)$", p):
+          out.object(req.host + p, fixed = True)
+
+  github:
+    hosts:
+      - 'release-assets.githubusercontent.com/**'
+      - 'raw.githubusercontent.com/**'
+    request: |
+      if req.host == "release-assets.githubusercontent.com":
+          out.object("asset " + req.path, fixed = True)   # the query is a signature
+      elif re.search(r"^/[^/]+/[^/]+/[0-9a-f]{40}/", req.path) and not req.query:
+          out.object("raw " + req.path, fixed = True)
+
+  snap:
+    hosts:
+      - '.cdn.snapcraftcontent.com/**'
+    request: |
+      if req.path.endswith(".snap"):
+          out.object("snap " + req.path, fixed = True)       # the query is a signature
