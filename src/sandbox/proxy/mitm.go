@@ -53,7 +53,7 @@ func loadKeyPair(certSpec, keySpec string) (tls.Certificate, error) {
 func (s *Signer) leaf(host string) (*tls.Certificate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if c, ok := s.cache[host]; ok {
+	if c, ok := s.cache[host]; ok && !s.stale(c.Leaf) {
 		return c, nil
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -64,7 +64,7 @@ func (s *Signer) leaf(host string) (*tls.Certificate, error) {
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
 		Subject:      pkix.Name{CommonName: host},
 		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
+		NotAfter:     minTime(time.Now().Add(leafLife), s.caX.NotAfter), // never past its CA
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
@@ -77,9 +77,33 @@ func (s *Signer) leaf(host string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	x, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	c := &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: x}
 	s.cache[host] = c
 	return c, nil
+}
+
+// leafLife is how long a leaf is valid, and leafRenew how close to its end it
+// is minted again.
+const (
+	leafLife  = 24 * time.Hour
+	leafRenew = time.Hour
+)
+
+// stale says a cached leaf is near its end and a new one would last longer:
+// one that already ends with its CA is kept to the end.
+func (s *Signer) stale(x *x509.Certificate) bool {
+	return time.Until(x.NotAfter) < leafRenew && x.NotAfter.Before(s.caX.NotAfter)
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 var errSNIMismatch = errors.New("sni does not name the CONNECT host")
