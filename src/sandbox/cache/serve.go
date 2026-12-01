@@ -51,6 +51,7 @@ func Serve(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
+	defer s.closeProbe()
 	if o.Chain != nil {
 		if err := o.Chain.Reach(ctx, 10*time.Second); err != nil {
 			return err

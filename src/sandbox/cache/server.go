@@ -16,9 +16,12 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.starlark.net/starlark"
@@ -45,6 +48,22 @@ type Config struct {
 	Secret string `json:"secret,omitempty"`
 	// Mark is the invocation's: an object fetched under it is this run's.
 	Mark string `json:"mark"`
+	// Shared says the store outlives the run and other caches of the
+	// invocation use it too (--cache-dir): a key is held against them while
+	// it is fetched or checked, and tmp/ is the lead's to clean.
+	Shared bool `json:"shared,omitempty"`
+	// Lead is the invocation's first cache on a shared store: it is refused
+	// while a cache of an earlier invocation still serves from it, and then
+	// cleans tmp/. every cache of a shared store holds serving for its life.
+	Lead bool `json:"lead,omitempty"`
+	// ProbeHold names a file under the store's tmp/ the first cache of a
+	// shared store takes a hold on and keeps; Probe one each other cache must
+	// be refused, or the two mounts carry no lock between them.
+	ProbeHold string `json:"probe_hold,omitempty"`
+	Probe     string `json:"probe,omitempty"`
+	// Hello names a file the cache writes under tmp/ once it is up, for pats
+	// to see who it comes out as on the machine.
+	Hello string `json:"hello,omitempty"`
 	// Refuse lists ranges never dialled, whatever a policy allows: pats's
 	// egress pool, the cache's own listener.
 	Refuse []netip.Prefix `json:"refuse,omitempty"`
@@ -83,13 +102,15 @@ type scope struct {
 
 // Server is the cache.
 type Server struct {
-	cfg    Config
-	signer *proxy.Signer // nil: no CA, no host terminated
-	hello  time.Duration // helloWait, but for a test
-	scopes map[string]*scope
-	store  *Store
-	log    io.Writer
-	logMu  sync.Mutex
+	cfg     Config
+	signer  *proxy.Signer // nil: no CA, no host terminated
+	hello   time.Duration // helloWait, but for a test
+	probe   *os.File      // the probe hold, for the first cache of a shared store
+	serving *os.File      // the hold on serving, for every cache of a shared store
+	scopes  map[string]*scope
+	store   *Store
+	log     io.Writer
+	logMu   sync.Mutex
 
 	mu       sync.Mutex
 	inflight map[string]*fetch
@@ -150,8 +171,39 @@ func New(cfg Config, dir string, chain *proxy.Chain, log io.Writer) (*Server, er
 		}
 		s.scopes[name] = sc
 	}
-	if err := s.store.Open(); err != nil {
+	if err := s.store.Open(!cfg.Shared); err != nil {
 		return nil, fmt.Errorf("store: %w", err)
+	}
+	if cfg.Shared {
+		f, err := s.store.Serving(cfg.Lead)
+		if err != nil {
+			return nil, err
+		}
+		s.serving = f
+	}
+	if cfg.ProbeHold != "" {
+		f, err := s.store.HoldProbe(cfg.ProbeHold)
+		if err != nil {
+			s.closeProbe()
+			return nil, err
+		}
+		s.probe = f // kept open: the hold lasts as long as the cache
+	}
+	if cfg.Probe != "" {
+		if err := s.store.Probe(cfg.Probe); err != nil {
+			s.closeProbe()
+			return nil, err
+		}
+	}
+	if cfg.Hello != "" {
+		f, err := os.OpenFile(filepath.Join(s.store.tmpDir(), cfg.Hello), os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+		if err == nil {
+			err = f.Close()
+		}
+		if err != nil {
+			s.closeProbe()
+			return nil, fmt.Errorf("store: %w", err)
+		}
 	}
 	return s, nil
 }
@@ -366,9 +418,14 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 	key = sc.reach + "\x00" + key + "\x00" + strings.Join(req.Header.Values("Accept-Encoding"), ",")
 
 	for {
+		// an object of an earlier run is the origin's to vouch for again
+		// before it is served: a check, made by the fetch's leader.
 		if obj, err := s.store.Get(key); err == nil {
-			s.answer(w, req, obj, &line, "hit")
-			return
+			if obj.Head.Mark == s.cfg.Mark {
+				s.answer(w, req, obj, &line, "hit")
+				return
+			}
+			obj.Close()
 		}
 		if req.Method == http.MethodHead {
 			line.Result, line.Reason = "bypass", "head"
@@ -408,18 +465,53 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 				close(f.done)
 			})
 			defer release()
+			// the key's hold, against the other caches sharing the store:
+			// let go with the waiters, once the object is in place or its
+			// answer shows none will be. it is only ever one, never taken
+			// while another is held.
+			if s.cfg.Shared {
+				unhold, err := s.store.Hold(key)
+				if err != nil {
+					line.Result, line.Reason = "bypass", "hold"
+					s.pass(w, req, sc, &line)
+					return
+				}
+				waiters := release
+				both := sync.OnceFunc(func() { waiters(); unhold() })
+				defer both()
+				release = both
+			}
 			// another fetch may have put it in place between the miss and
-			// this one leading.
+			// this one leading, or checked it.
+			var stale *Object
+			had := false
 			if obj, err := s.store.Get(key); err == nil {
-				s.answer(w, req, obj, &line, "shared")
-				return
+				had = true
+				if obj.Head.Mark == s.cfg.Mark {
+					release() // in place: no one need wait on this client
+					s.answer(w, req, obj, &line, "shared")
+					return
+				}
+				// checked only by the url it came from, and only with a
+				// validator: otherwise fetched plain, and replaced.
+				if obj.Head.URL == req.URL.String() && validators(obj.Head.Header) != nil {
+					stale = obj
+				} else {
+					obj.Close()
+				}
 			}
 			if full {
+				if stale != nil {
+					stale.Close()
+				}
 				line.Result, line.Reason = "bypass", "disk-full"
 				s.pass(w, req, sc, &line)
 				return
 			}
-			s.fetchAndStore(w, req, sc, key, &line, release)
+			s.fetchAndStore(w, req, sc, key, &line, release, stale, had)
+			if had && line.Result == "miss" {
+				line.Result = "replaced" // an earlier run's object, fetched again
+			}
 			return
 		}
 		select {
@@ -428,9 +520,14 @@ func (s *Server) serve(w http.ResponseWriter, req *http.Request, sc *scope, labe
 			line.Result, line.Reason = "cut", "client-gone"
 			return
 		}
+		// only what this invocation fetched or checked: a check that failed
+		// leaves an earlier run's object in place, which is no answer.
 		if obj, err := s.store.Get(key); err == nil {
-			s.answer(w, req, obj, &line, "shared")
-			return
+			if obj.Head.Mark == s.cfg.Mark {
+				s.answer(w, req, obj, &line, "shared")
+				return
+			}
+			obj.Close()
 		}
 		// the fetch stored nothing: this request asks for itself, as with no
 		// cache, for the reason that fetch had.
@@ -556,16 +653,19 @@ func (c *countWriter) Write(p []byte) (int, error) {
 
 // origin sends req to its origin as the cache's own request: hop-by-hop
 // headers dropped, the encoding the client asked for and nothing decoded.
-func (s *Server) origin(ctx context.Context, req *http.Request, sc *scope) (*http.Response, error) {
+func (s *Server) origin(ctx context.Context, req *http.Request, sc *scope, cond http.Header) (*http.Response, error) {
 	out := req.Clone(ctx)
 	out.RequestURI = ""
 	out.Header = endToEnd(req.Header)
+	for k, v := range cond {
+		out.Header[k] = v
+	}
 	return sc.up.Transport.RoundTrip(out)
 }
 
 // pass relays req to its origin and its answer back, storing nothing.
 func (s *Server) pass(w http.ResponseWriter, req *http.Request, sc *scope, line *Line) {
-	resp, err := s.origin(req.Context(), req, sc)
+	resp, err := s.origin(req.Context(), req, sc, nil)
 	if err != nil {
 		if line.Result == "" {
 			line.Result = "failed"
@@ -602,6 +702,23 @@ func failReason(err error, had string) string {
 		return "refused"
 	}
 	return "dial"
+}
+
+// validators are the conditions a check asks with: the object's ETag and
+// Last-Modified, or nil when it has neither.
+func validators(h http.Header) http.Header {
+	c := http.Header{}
+	if v := h.Get("Etag"); v != "" {
+		c.Set("If-None-Match", v)
+	}
+	// with an etag, the etag alone: a date is the weaker word of the two.
+	if v := h.Get("Last-Modified"); v != "" && len(c) == 0 {
+		c.Set("If-Modified-Since", v)
+	}
+	if len(c) == 0 {
+		return nil
+	}
+	return c
 }
 
 var mootVary = map[string]bool{"Accept-Encoding": true, "Authorization": true, "Cookie": true, "Origin": true}
@@ -646,7 +763,7 @@ var clientStall = 30 * time.Second
 // they arrive and puts the object in place before it sends the last of them:
 // a request never has the whole object while the directory has not
 // (docs/spec/fizz/cache_hold.fizz).
-func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func()) {
+func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *scope, key string, line *Line, release func(), stale *Object, had bool) {
 	start := time.Now()
 	// the fetch is the waiting requests' too: its first asker going away
 	// does not end it. an origin silent for fetchIdle, for its head or
@@ -655,13 +772,56 @@ func (s *Server) fetchAndStore(w http.ResponseWriter, req *http.Request, sc *sco
 	defer cancel()
 	idle := time.AfterFunc(fetchIdle, cancel)
 	defer idle.Stop()
-	resp, err := s.origin(ctx, req, sc)
+	var cond http.Header
+	if stale != nil {
+		cond = validators(stale.Head.Header)
+	}
+	resp, err := s.origin(ctx, req, sc, cond)
 	if err != nil {
+		if stale != nil {
+			stale.Close() // an origin out of reach serves nothing stale
+		}
 		line.Result, line.Reason = "failed", failReason(err, "")
 		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+	if stale != nil {
+		switch resp.StatusCode {
+		case http.StatusNotModified:
+			resp.Body.Close()
+			if why := storable(&http.Response{StatusCode: http.StatusOK, Header: resp.Header}); why != "" {
+				// a 304 saying what would keep a 200 out: the object goes,
+				// and the request is made again as any miss.
+				stale.Close()
+				_ = s.store.Remove(key)
+				idle.Stop()
+				s.fetchAndStore(w, req, sc, key, line, release, nil, false)
+				return
+			}
+			obj, err := s.store.Remark(key, s.cfg.Mark, stale)
+			if err != nil {
+				s.diskFull()
+				line.Result, line.Reason = "bypass", "disk-full"
+				s.pass(w, req, sc, line)
+				return
+			}
+			release()
+			s.answer(w, req, obj, line, "checked")
+			return
+		}
+		stale.Close()
+	}
+	if had {
+		// an earlier run's object, checked or fetched plain: one its origin
+		// withdrew, or no longer lets be kept, goes, so no later 304 brings
+		// it back.
+		switch {
+		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone,
+			resp.StatusCode == http.StatusOK && storable(resp) != "":
+			_ = s.store.Remove(key)
+		}
+	}
 	header := endToEnd(resp.Header)
 	if why := storable(resp); why != "" {
 		line.Result, line.Reason = "bypass", why
@@ -953,4 +1113,13 @@ func (s *Server) pipe(ctx context.Context, conn net.Conn, sc *scope, target stri
 	<-done
 	conn.Close()
 	up.Close()
+}
+
+func (s *Server) closeProbe() {
+	if s.probe != nil {
+		s.probe.Close()
+	}
+	if s.serving != nil {
+		s.serving.Close()
+	}
 }

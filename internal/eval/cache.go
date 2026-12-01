@@ -7,12 +7,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/lczyk/pats/internal/config"
@@ -28,6 +30,9 @@ type runCache struct {
 	placeOf map[string]string // sandbox name -> its place
 	machine *sandbox.MachineProxy
 	log     *cacheLog
+	dir     string // --cache-dir: "" for each cache's own store
+	unlock  func() // lets go of dir's lock, once the caches are stopped
+	lg      logw
 }
 
 // placeKey names a sandbox's place: its driver and, under lxd, its server,
@@ -70,7 +75,10 @@ func cachePolicy(sb config.Sandbox, t config.Task) cache.Policy {
 // startCaches starts a cache on each place some selected pair's sandbox
 // with a cache list runs on, before any sandbox of the place starts. nil
 // with none.
-func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPair, lg logw) (*runCache, error) {
+func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPair, lg logw, dir string, off bool) (*runCache, error) {
+	if off {
+		return nil, nil
+	}
 	agents := map[string]config.Agent{}
 	for _, a := range cfg.Agents {
 		agents[a.Name] = a
@@ -104,7 +112,7 @@ func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPai
 		}
 		c := configs[key]
 		if c == nil {
-			c = &cache.Config{Secret: secret, Mark: mark, Policies: map[string]cache.Policy{}}
+			c = &cache.Config{Secret: secret, Mark: mark, Shared: dir != "", Policies: map[string]cache.Policy{}}
 			configs[key], places[key] = c, sb
 			order = append(order, key)
 		}
@@ -117,7 +125,16 @@ func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPai
 	if err != nil {
 		return nil, err
 	}
-	rc := &runCache{secret: secret, byPlace: map[string]*sandbox.CacheService{}, placeOf: placeOf, machine: mp, log: newCacheLog()}
+	rc := &runCache{secret: secret, byPlace: map[string]*sandbox.CacheService{}, placeOf: placeOf, machine: mp, log: newCacheLog(), dir: dir, lg: lg}
+	if dir != "" {
+		// the invocation's lock. what a killed cache left in tmp/ is the
+		// first cache's to clean, once none of an earlier invocation serves.
+		unlock, err := lockCacheDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		rc.unlock = unlock
+	}
 	for i, key := range order {
 		sb := places[key]
 		d, err := sandbox.Open(placeOptions(sb))
@@ -139,14 +156,32 @@ func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPai
 		if img == "" {
 			img, _ = sandbox.ProxyImage(sb.Egress.Image)
 		}
-		cs := sandbox.CacheStart{Config: string(cfgJSON), Log: rc.log.source(), ID: fmt.Sprintf("%s-%d", mark, i), Image: img}
+		id := fmt.Sprintf("%s-%d", mark, i)
+		if dir != "" {
+			// two places on one directory: the first holds a probe the
+			// others must be refused, or their mounts share no lock.
+			configs[key].Hello = "hello-" + id
+			configs[key].Lead = i == 0
+			if len(order) > 1 {
+				if i == 0 {
+					configs[key].ProbeHold = "probe-" + mark
+				} else {
+					configs[key].Probe = "probe-" + mark
+				}
+			}
+			if cfgJSON, err = json.Marshal(configs[key]); err != nil {
+				rc.stop()
+				return nil, err
+			}
+		}
+		cs := sandbox.CacheStart{Config: string(cfgJSON), Log: rc.log.source(), ID: id, Image: img, Dir: dir}
 		if terminates(configs[key]) {
-			cert, key, err := sandbox.GenCAFor("pats cache CA", cacheCALife)
+			cert, caKey, err := sandbox.GenCAFor("pats cache CA", cacheCALife)
 			if err != nil {
 				rc.stop()
 				return nil, fmt.Errorf("cache CA: %w", err)
 			}
-			cs.CACert, cs.CAKey = string(cert), string(key)
+			cs.CACert, cs.CAKey = string(cert), string(caKey)
 		}
 		svc, err := cr.StartCache(ctx, cs)
 		if err != nil {
@@ -154,9 +189,70 @@ func startCaches(ctx context.Context, cfg *config.Config, pairs []config.TestPai
 			return nil, fmt.Errorf("sandbox %q: %w", sb.Name, err)
 		}
 		rc.byPlace[key] = svc
-		lg.info("cache on %s: this run only", strings.ReplaceAll(strings.TrimSuffix(key, "\x00"), "\x00", " "))
+		where := strings.ReplaceAll(strings.TrimSuffix(key, "\x00"), "\x00", " ")
+		if dir == "" {
+			lg.info("cache on %s: this run only", where)
+			continue
+		}
+		if err := ownedByUser(filepath.Join(dir, "tmp", "hello-"+id)); err != nil {
+			rc.stop()
+			return nil, fmt.Errorf("sandbox %q: the cache's files in %s: %w", sb.Name, dir, err)
+		}
+		lg.info("cache on %s: %s", where, dir)
 	}
 	return rc, nil
+}
+
+// lockCacheDir takes the invocation's lock on a --cache-dir, not waited for:
+// an exclusive flock on its lock file, which the kernel drops when pats
+// exits. the directory is made, the user's alone, when missing.
+func lockCacheDir(dir string) (func(), error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("cache dir %s: %w", dir, err)
+	}
+	if st, err := os.Stat(dir); err != nil {
+		return nil, fmt.Errorf("cache dir %s: %w", dir, err)
+	} else if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
+		return nil, fmt.Errorf("cache dir %s is not yours (uid %d)", dir, sys.Uid)
+	} else if st.Mode().Perm()&0o022 != 0 {
+		// another user could put a lock of their own in place of this one.
+		return nil, fmt.Errorf("cache dir %s is writable by others (%v): chmod go-w it", dir, st.Mode().Perm())
+	}
+	path := filepath.Join(dir, "lock")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("cache dir %s: its lock: %w", dir, err)
+	}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("cache dir %s: its lock is no regular file", dir)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("another pats command is using %s (lock held)", dir)
+		}
+		return nil, fmt.Errorf("cache dir %s: its filesystem refuses the lock: %w", dir, err)
+	}
+	return func() { f.Close() }, nil
+}
+
+// ownedByUser checks a file the cache wrote comes out as the user's on this
+// machine, and takes it away.
+func ownedByUser(path string) error {
+	defer os.Remove(path)
+	st, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("the cache wrote no %s: %w", filepath.Base(path), err)
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	if int(sys.Uid) != os.Getuid() {
+		return fmt.Errorf("they come out as uid %d, not yours (%d): under lxd the store needs a server that can shift ids (shift=true)", sys.Uid, os.Getuid())
+	}
+	return nil
 }
 
 // cacheCALife is how long a cache's CA is valid: past any run, and its key
@@ -219,6 +315,12 @@ func (rc *runCache) stop() {
 	for _, d := range dirs {
 		writeCacheRecords(d)
 	}
+	if rc.dir != "" && len(rc.byPlace) > 0 {
+		rc.lg.info("cache dir %s holds %s", rc.dir, humanBytes((&cache.Store{Dir: rc.dir}).Size()))
+	}
+	if rc.unlock != nil {
+		rc.unlock()
+	}
 }
 
 // writeCacheRecords folds a run's cache.log by pair into each pair's
@@ -267,7 +369,7 @@ func writeCacheRecords(runDir string) {
 func (r *cacheRecord) add(ln cache.Line) {
 	r.Results[ln.Result]++
 	switch ln.Result {
-	case "hit", "shared":
+	case "hit", "shared", "checked":
 		r.Served += ln.Bytes
 	case "miss", "replaced", "bypass":
 		r.Fetched += ln.Bytes
