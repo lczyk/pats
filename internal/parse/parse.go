@@ -4,7 +4,6 @@
 package parse
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -12,35 +11,28 @@ import (
 	starjson "go.starlark.net/lib/json"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
-	"go.starlark.net/syntax"
+
+	"github.com/lczyk/pats/src/starlib"
 )
 
-// maxSteps bounds one run of a script, which is one line. it bounds steps,
-// not memory or time: a builtin that builds a huge value is one step.
-const maxSteps = 1_000_000
-
-// the names a script is handed. anything else it names must be its own.
-var predeclared = map[string]bool{"line": true, "out": true, "json": true, "re": true}
-
-// a script is its body: control flow at the top level, and a name set twice.
-var fileOptions = &syntax.FileOptions{TopLevelControl: true, GlobalReassign: true}
-
-// Program is a compiled parse script, safe for concurrent passes.
+// Program is a compiled parse script, safe for concurrent passes. it is a
+// script in the style every starlark of pats is (starlib.Script): handed
+// line, out, json and re, run once a line.
 type Program struct {
-	prog *starlark.Program
+	sc *starlib.Script
 }
 
 // Compile checks a script: its syntax, and that every name it uses is its own
 // or one it is handed. name is what an error calls the script.
 func Compile(name, src string) (*Program, error) {
-	_, prog, err := starlark.SourceProgramOptions(fileOptions, name, src, func(n string) bool { return predeclared[n] })
+	sc, err := starlib.CompileScript(name, src, "line", "out", "json", "re")
 	if err != nil {
+		if strings.Contains(err.Error(), "loads nothing") {
+			return nil, fmt.Errorf("%s: a parse script cannot load another", name)
+		}
 		return nil, err
 	}
-	if prog.NumLoads() > 0 {
-		return nil, fmt.Errorf("%s: a parse script cannot load another", name)
-	}
-	return &Program{prog: prog}, nil
+	return &Program{sc: sc}, nil
 }
 
 // Result is what a pass has heard so far.
@@ -90,7 +82,7 @@ func (r *Result) Replies() []string {
 // Pass is one reading of a harness's output from its first line, by one
 // goroutine.
 type Pass struct {
-	prog  *starlark.Program
+	prog  *starlib.Script
 	res   Result
 	out   starlark.Value
 	lines int
@@ -98,7 +90,7 @@ type Pass struct {
 
 // NewPass starts a reading with fresh totals.
 func (p *Program) NewPass() *Pass {
-	ps := &Pass{prog: p.prog, res: Result{Tools: map[string]int{}}}
+	ps := &Pass{prog: p.sc, res: Result{Tools: map[string]int{}}}
 	ps.out = starlarkstruct.FromStringDict(starlark.String("out"), starlark.StringDict{
 		"tool":  starlark.NewBuiltin("out.tool", ps.outTool),
 		"usage": starlark.NewBuiltin("out.usage", ps.outUsage),
@@ -118,18 +110,15 @@ func (ps *Pass) Line(line []byte) error {
 	if n := len(line); n > 0 && line[n-1] == '\r' {
 		line = line[:n-1]
 	}
-	th := &starlark.Thread{Name: "parse"}
-	th.SetMaxExecutionSteps(maxSteps)
-	_, err := ps.prog.Init(th, starlark.StringDict{
+	err := ps.prog.Run(starlark.StringDict{
 		"line": starlark.String(line),
 		"out":  ps.out,
 		"json": starjson.Module,
-		"re":   reModule,
-	})
+		"re":   starlib.Re,
+	}, nil)
 	if err == nil {
 		return nil
 	}
-	err = errors.New(errText(err))
 	ps.res.Errors++
 	if ps.res.Errors == 1 {
 		ps.res.FirstError, ps.res.FirstErrorLine = err.Error(), ps.lines
@@ -139,15 +128,6 @@ func (ps *Pass) Line(line []byte) error {
 
 // Result is what the pass has heard so far. the caller must not change it.
 func (ps *Pass) Result() *Result { return &ps.res }
-
-// errText is an evaluation error without its backtrace.
-func errText(err error) string {
-	var ee *starlark.EvalError
-	if errors.As(err, &ee) {
-		return ee.Msg
-	}
-	return err.Error()
-}
 
 func (ps *Pass) outTool(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var name string

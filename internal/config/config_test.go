@@ -510,10 +510,19 @@ func TestEgressParseErrors(t *testing.T) {
 	assert.Error(t, err, "unknown field \"default\"")
 	_, err = Parse([]byte("xxx: {kind: task, items: {xxx: {prompt: p, egress: none}}}\n"))
 	assert.Error(t, err, "a task takes a mapping")
-	// an entry written as a mapping takes match and except and nothing else,
-	// in a sandbox's lists and in a task's.
-	_, err = Parse([]byte("sxx: {kind: sandbox, items: {sxx: {image: img, egress: {deny: [{match: 'a.test/**', except: [/x], when: 'True'}]}}}}\n"))
-	assert.Error(t, err, "unknown field \"when\" in an entry")
+	// an entry written as a mapping takes match, except and when and nothing
+	// else, in a sandbox's lists and in a task's.
+	_, err = Parse([]byte("sxx: {kind: sandbox, items: {sxx: {image: img, egress: {deny: [{match: 'a.test/**', except: [/x], name: n}]}}}}\n"))
+	assert.Error(t, err, "unknown field \"name\" in an entry")
+	// a when is compiled where the policy is checked: a load error.
+	for when, want := range map[string]string{
+		"{match: 'a.test/**', when: 'nothere'}":      "undefined",
+		"{match: 'a.test', when: 'out.match(True)'}": "a when needs a url entry",
+	} {
+		c, err := Parse([]byte("sxx: {kind: sandbox, items: {sxx: {image: img, egress: {deny: [" + when + "]}}}}\n"))
+		require.NoError(t, err)
+		assert.Error(t, c.Validate(), want)
+	}
 	_, err = Parse([]byte("sxx: {kind: sandbox, items: {sxx: {image: img, egress: {allow: [{match: 'a.test/**'}]}}}}\n"))
 	assert.Error(t, err, "write it as a line")
 	_, err = Parse([]byte("xxx: {kind: task, items: {xxx: {prompt: p, egress: {deny: [{match: 'a.test/**', except: []}]}}}}\n"))

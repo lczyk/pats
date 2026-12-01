@@ -184,8 +184,12 @@ type pairMeta struct {
 	FailedEgress  []string `json:"failed_egress,omitempty"`
 	// KeyMisuse are the urls a placeholder was refused at, off its binding
 	// (docs/spec/key-proxy.md): the agent tried to spend a held key elsewhere.
-	KeyMisuse []string      `json:"key_misuse,omitempty"`
-	Egress    *egressRecord `json:"egress,omitempty"`
+	KeyMisuse []string `json:"key_misuse,omitempty"`
+	// WhenErrors counts the requests an entry's when failed on
+	// (docs/spec/egress-when.md): a predicate's bug, or a request bent to
+	// trip it.
+	WhenErrors int           `json:"when_errors,omitempty"`
+	Egress     *egressRecord `json:"egress,omitempty"`
 	// Nested is what the sandbox's nested declaration found, absent when
 	// it made none (docs/spec/nested.md).
 	Nested *nestedRecord `json:"nested,omitempty"`
@@ -219,6 +223,8 @@ type egressAudit struct {
 	Failed      []string // upstream trouble: revoked certificate, dial failure, the machine's proxy refusing
 	KeyMisuse   []string // a held key's placeholder off its binding
 	Substituted int      // requests a held key went out in
+	WhenErrors  int      // requests an entry's when failed on
+	FirstWhen   string   // the first of those failures, as the audit has it
 	Requests    int      // open and req lines
 	In, Out     int64    // bytes from and to upstream
 }
@@ -259,6 +265,11 @@ func readEgressAuditErr(auditPath string) (egressAudit, error) {
 			continue
 		default:
 			continue
+		}
+		if e.WhenError != "" {
+			if a.WhenErrors++; a.FirstWhen == "" {
+				a.FirstWhen = e.WhenError
+			}
 		}
 		if e.Ev == "req" {
 			a.In += e.In

@@ -29,6 +29,8 @@ sandbox:
           - POST api.github.com/graphql            # a method prefix: admits POST here whatever methods says
           - match: 'github.com/canonical/**'       # an entry with exceptions: all of this
             except: ['/canonical/answers**']       #   but what these url parts name
+          - match: 'api.github.com/search/**'      # an entry narrowed by starlark over the request
+            when: out.match("answers" in req.query.lower())
         deny:
           - 'github.com/*/some-answer-repo**'
           - match: 'github.com/*/answers.git**'    # denied, but for the one request `git ls-remote` makes
@@ -77,6 +79,16 @@ sandbox:
   a regexp anywhere in the path. an exception belongs to its entry: a deny still beats every allow, and a task's
   exception does not open a path the sandbox denies. a harness's entries, in a machine file, stay lines. the design
   is `docs/spec/egress-except.md`.
+- **when** a mapping entry may carry `when`: a starlark script asked about the request, one line or many, which
+  answers by calling `out.match(True)` or `out.match(False)` once, as a harness's `parse` says what it means by
+  calling `out`. it sees `req` (`method`, `scheme`, `host`, `port`, `path`, `query`, `params` and `headers`, the last
+  two dicts of tuples, `params` under its names as sent and `headers` under lower-case ones) and `re` (`search`,
+  `findall`), nothing else. it narrows its entry, and needs a url `match`: a deny takes a request when one reading of
+  the path satisfies both, an allow admits it when every reading does. a `when` that fails (an error, a result that is
+  no bool, `out.match` not called or called twice, 100,000 steps spent) counts the closed way for where it sits and
+  closes its entry, not the request: the line carries `when_error`, a refusal by that entry `reason: when-error`, and
+  `metadata.json` counts `when_errors`. `pats egress check -H 'name: value'` hands it headers. the design is
+  `docs/spec/egress-when.md`.
 - **mitm** a url entry is the opt-in to tls termination for its host: the proxy presents a leaf from a per-run CA and
   filters each request. every other host is a tunnel the proxy never decrypts. the run CA's key reaches the proxy
   over env only and never touches disk.

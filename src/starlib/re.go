@@ -1,4 +1,6 @@
-package parse
+// Package starlib holds what pats hands the starlark it runs: a harness's
+// parse script, an egress or cache entry's when and key.
+package starlib
 
 import (
 	"regexp"
@@ -8,9 +10,9 @@ import (
 	"go.starlark.net/starlarkstruct"
 )
 
-// reModule is the script's `re`: go's regexp, whose matching is linear in the
+// Re is a script's `re`: go's regexp, whose matching is linear in the
 // input whatever an agent printed into it. no lookaround, no backreferences.
-var reModule = &starlarkstruct.Module{
+var Re = &starlarkstruct.Module{
 	Name: "re",
 	Members: starlark.StringDict{
 		"search":  starlark.NewBuiltin("re.search", reSearch),
@@ -19,7 +21,7 @@ var reModule = &starlarkstruct.Module{
 }
 
 // patterns caches compiled patterns, which a script states once and uses on
-// every line. it is capped: a script that builds a pattern per line compiles
+// every call. it is capped: a script that builds a pattern per line compiles
 // each time past the cap.
 var patterns struct {
 	sync.Mutex

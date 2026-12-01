@@ -16,6 +16,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/net/idna"
+
+	"github.com/lczyk/pats/src/starlib"
 )
 
 // Entry is one parsed allow or deny line:
@@ -41,6 +43,9 @@ type Entry struct {
 	// except are the requests the entry leaves alone (except.go). each is a
 	// url part of its own, with no host, read as the other list reads one.
 	except []Entry
+	// when narrows the entry by what else the request holds (when.go). nil:
+	// the url part decides alone.
+	when *starlib.Script
 }
 
 // URL reports whether the entry filters on the path (and so mitm's its host).
@@ -614,11 +619,13 @@ func ParseRawRule(defaultAllow bool, allow, deny []RawEntry) (Rule, error) {
 }
 
 // Verdict is one policy decision with the entry that made it (or "default")
-// and, on a refusal, why.
+// and, on a refusal, why. WhenError is the first predicate that failed on the
+// way to it, whatever the verdict: "<entry>: <message>".
 type Verdict struct {
-	Allowed bool
-	Rule    string
-	Reason  string
+	Allowed   bool
+	Rule      string
+	Reason    string
+	WhenError string
 }
 
 // DecideHost is the verdict available before any request is seen: a bare deny
@@ -642,31 +649,44 @@ func (r Rule) DecideHost(host string, port uint16) Verdict {
 	return r.defaultVerdict()
 }
 
-// Decide is the full verdict for a request the proxy can see: deny entries
+// Decide is the full verdict for a request the proxy can see, with no
+// headers: Req for one that has them.
+func (r Rule) Decide(host string, port uint16, method, urlPath, rawQuery string) Verdict {
+	return r.decide(Req{Host: host, Port: port, Method: method, Path: urlPath, RawQuery: rawQuery}, nil)
+}
+
+// DecideReq is the full verdict for a request the proxy can see: deny entries
 // first (bare or url, method included), then allow entries, with a host that
 // has only url allow entries refused when none matches, then the default. an
 // entry leaves alone what its except names: a deny goes on to the next
-// entry, an allow counts as one that did not admit.
-func (r Rule) Decide(host string, port uint16, method, urlPath, rawQuery string) Verdict {
-	return r.decide(host, port, method, urlPath, rawQuery, nil)
-}
+// entry, an allow counts as one that did not admit. a when narrows its
+// entry: a deny takes a request when one reading of the path satisfies both
+// its url part and its when, an allow admits one when every reading does.
+func (r Rule) DecideReq(q Req) Verdict { return r.decide(q, nil) }
 
-// DecideTrace is Decide, and the entries that matched the request and left
+// DecideTrace is DecideReq, and the entries that matched the request and left
 // it alone on the way to the verdict, in the order they were asked.
-func (r Rule) DecideTrace(host string, port uint16, method, urlPath, rawQuery string) (Verdict, []Left) {
+func (r Rule) DecideTrace(q Req) (Verdict, []Left) {
 	var left []Left
-	return r.decide(host, port, method, urlPath, rawQuery, &left), left
+	return r.decide(q, &left), left
 }
 
-func (r Rule) decide(host string, port uint16, method, urlPath, rawQuery string, left *[]Left) Verdict {
+func (r Rule) decide(q Req, left *[]Left) Verdict {
 	note := func(l Left) {
 		if left != nil {
 			*left = append(*left, l)
 		}
 	}
-	host, err := NormalizeHost(host)
+	host, err := NormalizeHost(q.Host)
 	if err != nil {
 		return Verdict{Rule: "default", Reason: "bad-host"}
+	}
+	q.Host = host
+	port, method, urlPath, rawQuery := q.Port, q.Method, q.Path, q.RawQuery
+	ask := newAsked()
+	done := func(v Verdict) Verdict {
+		v.WhenError = ask.err
+		return v
 	}
 	// a path that is no text (bytes that are no utf-8, a control character)
 	// has no reading to match on: an origin that makes something of it is
@@ -676,8 +696,13 @@ func (r Rule) decide(host string, port uint16, method, urlPath, rawQuery string,
 		if !e.matchesHost(host, port) || !e.matchesMethod(method) {
 			continue
 		}
-		if e.URL() && !odd && !e.matchesURL(urlPath, rawQuery) {
-			continue
+		failed := false
+		if e.URL() && !odd {
+			var takes bool
+			takes, failed = e.takesWhen(q, ask)
+			if !takes {
+				continue
+			}
 		}
 		// a path that is no text is spared by nothing.
 		if !odd {
@@ -686,11 +711,16 @@ func (r Rule) decide(host string, port uint16, method, urlPath, rawQuery string,
 				continue
 			}
 		}
-		return Verdict{Rule: e.Raw}
+		v := Verdict{Rule: e.Raw}
+		if failed {
+			v.Reason = "when-error"
+		}
+		return done(v)
 	}
 	// an allow entry that names the request's method overrides the posture,
 	// wherever it sits in the list; any other match is subject to it.
 	var restricted, matched *Entry
+	restrictedFailed := false
 	for i, e := range r.Allow {
 		if !e.matchesHost(host, port) {
 			continue
@@ -701,7 +731,10 @@ func (r Rule) decide(host string, port uint16, method, urlPath, rawQuery string,
 			}
 			continue
 		}
-		admits := e.matchesMethod(method) && !odd && e.admitsURL(urlPath, rawQuery)
+		admits, failed := false, false
+		if e.matchesMethod(method) && !odd {
+			admits, failed = e.admitsWhen(q, ask)
+		}
 		if admits {
 			if x := e.withheld(method, urlPath, rawQuery); x != nil {
 				note(Left{Entry: e.Raw, Item: x.Raw})
@@ -710,26 +743,79 @@ func (r Rule) decide(host string, port uint16, method, urlPath, rawQuery string,
 		}
 		switch {
 		case admits && e.methods != nil:
-			return Verdict{Allowed: true, Rule: e.Raw}
+			return done(Verdict{Allowed: true, Rule: e.Raw})
 		case admits:
 			if matched == nil {
 				matched = &r.Allow[i]
 			}
 		case restricted == nil:
-			restricted = &r.Allow[i]
+			restricted, restrictedFailed = &r.Allow[i], failed
 		}
 	}
 	if matched != nil {
-		return r.posture(method, Verdict{Allowed: true, Rule: matched.Raw})
+		return done(r.posture(method, Verdict{Allowed: true, Rule: matched.Raw}))
 	}
 	if restricted != nil {
-		return Verdict{Rule: restricted.Raw, Reason: "url-not-allowed"}
+		reason := "url-not-allowed"
+		if restrictedFailed {
+			reason = "when-error"
+		}
+		return done(Verdict{Rule: restricted.Raw, Reason: reason})
 	}
 	v := r.defaultVerdict()
 	if v.Allowed {
-		return r.posture(method, v)
+		return done(r.posture(method, v))
 	}
-	return v
+	return done(v)
+}
+
+// takesWhen is a deny's question with its when: the first reading the url
+// part takes and the when holds of. a when that fails counts as holding, the
+// closed way for a deny, and failed says so. a when is never asked about a
+// reading the url part did not take.
+func (e Entry) takesWhen(q Req, ask *asked) (takes, failed bool) {
+	for _, p := range denyReadings(q.Path) {
+		if !e.takesPath(p, q.RawQuery) {
+			continue
+		}
+		if e.when == nil {
+			return true, false
+		}
+		yes, bad := ask.when(e, q, p)
+		if bad {
+			return true, true
+		}
+		if yes {
+			return true, false
+		}
+	}
+	return false, false
+}
+
+// admitsWhen is an allow's question of every reading of the path, in
+// order: its url part must match the reading, or be waived for it as
+// admitsURL waives, and then its when must hold of it, with no waiver. the
+// first reading that fails ends it. a when that fails counts as false, the
+// closed way for an allow, and failed says so.
+func (e Entry) admitsWhen(q Req, ask *asked) (admits, failed bool) {
+	for _, r := range readings(q.Path) {
+		if !e.admitsPath(r.path, q.RawQuery) {
+			if r.rewrote == nil || r.dots || slices.ContainsFunc(r.rewrote, func(rw rewrite) bool { return !rw.spelt(e) }) {
+				return false, false
+			}
+		}
+		if e.when == nil {
+			continue
+		}
+		yes, bad := ask.when(e, q, r.path)
+		if bad {
+			return false, true
+		}
+		if !yes {
+			return false, false
+		}
+	}
+	return true, false
 }
 
 // posture applies the methods posture to an allow verdict: a method it does

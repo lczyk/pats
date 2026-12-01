@@ -14,12 +14,14 @@ import (
 )
 
 // RawEntry is one entry of an allow or a deny list as a policy writes it: a
-// line, or a mapping of the line and the requests it leaves alone
-// (docs/spec/egress-except.md). yaml and json both carry an entry with no
-// exception as the line itself.
+// line, or a mapping of the line, the requests it leaves alone
+// (docs/spec/egress-except.md) and a predicate over the request
+// (docs/spec/egress-when.md). yaml and json both carry an entry with neither
+// as the line itself.
 type RawEntry struct {
 	Match  string
 	Except []string
+	When   string
 }
 
 // Lines are entries with no exception, one for each line.
@@ -43,10 +45,10 @@ func Matches(entries []RawEntry) []string {
 	return out
 }
 
-// Same reports whether two entries are written alike: the match, and the
-// exceptions in order.
+// Same reports whether two entries are written alike: the match, the
+// exceptions in order, and the predicate.
 func (r RawEntry) Same(o RawEntry) bool {
-	if r.Match != o.Match || len(r.Except) != len(o.Except) {
+	if r.Match != o.Match || r.When != o.When || len(r.Except) != len(o.Except) {
 		return false
 	}
 	for i := range r.Except {
@@ -63,18 +65,19 @@ func (r RawEntry) String() string { return r.Match }
 // rawMapping is the mapping form on the wire.
 type rawMapping struct {
 	Match  string   `yaml:"match" json:"match"`
-	Except []string `yaml:"except" json:"except"`
+	Except []string `yaml:"except,omitempty" json:"except,omitempty"`
+	When   string   `yaml:"when,omitempty" json:"when,omitempty"`
 }
 
 func (r RawEntry) MarshalYAML() (any, error) {
-	if len(r.Except) == 0 {
+	if len(r.Except) == 0 && r.When == "" {
 		return r.Match, nil
 	}
 	return rawMapping(r), nil
 }
 
 func (r RawEntry) MarshalJSON() ([]byte, error) {
-	if len(r.Except) == 0 {
+	if len(r.Except) == 0 && r.When == "" {
 		return json.Marshal(r.Match)
 	}
 	return json.Marshal(rawMapping(r))
@@ -93,10 +96,10 @@ func (r *RawEntry) UnmarshalYAML(node *yaml.Node) error {
 		return nil
 	case yaml.MappingNode:
 		var m RawEntry
-		var hasMatch, hasExcept bool
+		var hasMatch, hasExcept, hasWhen bool
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			k, v := node.Content[i], node.Content[i+1]
-			if (k.Value == "match" && hasMatch) || (k.Value == "except" && hasExcept) {
+			if (k.Value == "match" && hasMatch) || (k.Value == "except" && hasExcept) || (k.Value == "when" && hasWhen) {
 				return fmt.Errorf("line %d: %s is written twice in one entry", k.Line, k.Value)
 			}
 			switch k.Value {
@@ -116,20 +119,25 @@ func (r *RawEntry) UnmarshalYAML(node *yaml.Node) error {
 					m.Except = append(m.Except, item.Value)
 				}
 				hasExcept = true
+			case "when":
+				if v.Kind != yaml.ScalarNode || v.Tag == "!!null" || strings.TrimSpace(v.Value) == "" {
+					return fmt.Errorf("line %d: when: want starlark, an expression or a body that returns", v.Line)
+				}
+				m.When, hasWhen = v.Value, true
 			default:
-				return fmt.Errorf("line %d: unknown field %q in an entry (it takes match and except)", k.Line, k.Value)
+				return fmt.Errorf("line %d: unknown field %q in an entry (it takes match, except and when)", k.Line, k.Value)
 			}
 		}
 		switch {
 		case !hasMatch:
 			return fmt.Errorf("line %d: an entry written as a mapping needs a match", node.Line)
-		case !hasExcept:
-			return fmt.Errorf("line %d: an entry written as a mapping needs an except -- with none, write it as a line", node.Line)
+		case !hasExcept && !hasWhen:
+			return fmt.Errorf("line %d: an entry written as a mapping needs an except or a when -- with neither, write it as a line", node.Line)
 		}
 		*r = m
 		return nil
 	}
-	return fmt.Errorf("line %d: an entry is a line, or a mapping of match and except", node.Line)
+	return fmt.Errorf("line %d: an entry is a line, or a mapping of match, except and when", node.Line)
 }
 
 // UnmarshalJSON reads what MarshalJSON writes, as strictly as the yaml. the
@@ -141,7 +149,7 @@ func (r *RawEntry) UnmarshalJSON(data []byte) error {
 		*r = RawEntry{Match: line}
 		return nil
 	}
-	shape := errors.New("an entry is a line, or a mapping of match and except")
+	shape := errors.New("an entry is a line, or a mapping of match, except and when")
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return shape
@@ -163,15 +171,24 @@ func (r *RawEntry) UnmarshalJSON(data []byte) error {
 			err = dec.Decode(&m.Match)
 		case "except":
 			err = dec.Decode(&m.Except)
+		case "when":
+			err = dec.Decode(&m.When)
 		default:
-			return fmt.Errorf("unknown field %q in an entry (it takes match and except)", key)
+			return fmt.Errorf("unknown field %q in an entry (it takes match, except and when)", key)
 		}
 		if err != nil {
 			return fmt.Errorf("%w: %s", shape, key)
 		}
 	}
-	if m.Match == "" || len(m.Except) == 0 || slices.Contains(m.Except, "") {
-		return errors.New("an entry written as a mapping needs a match and an except")
+	switch {
+	case m.Match == "" || slices.Contains(m.Except, ""):
+		return errors.New("an entry written as a mapping needs a match, and no empty except item")
+	case seen["except"] && len(m.Except) == 0:
+		return errors.New("except: want a list of one or more url parts")
+	case seen["when"] && strings.TrimSpace(m.When) == "":
+		return errors.New("when: want starlark, an expression or a body that returns")
+	case len(m.Except) == 0 && m.When == "":
+		return errors.New("an entry written as a mapping needs an except or a when")
 	}
 	*r = m
 	return nil
@@ -187,8 +204,20 @@ func (r *RawEntry) UnmarshalJSON(data []byte) error {
 // one, so it is matched as a deny's url part is.
 func ParseRawEntry(raw RawEntry, deny bool) (Entry, error) {
 	e, err := ParseEntry(raw.Match, deny)
-	if err != nil || len(raw.Except) == 0 {
+	if err != nil {
 		return e, err
+	}
+	if raw.When != "" {
+		// a when is asked about a request, and a tunnel shows none.
+		if !e.URL() {
+			return e, fmt.Errorf("a when needs a url entry: write %s/**", e.Raw)
+		}
+		if e.when, err = compileWhen(raw.When); err != nil {
+			return e, err
+		}
+	}
+	if len(raw.Except) == 0 {
+		return e, nil
 	}
 	if !e.URL() {
 		return e, fmt.Errorf("an except needs a url entry: write %s/**", e.Raw)
