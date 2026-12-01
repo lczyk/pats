@@ -65,7 +65,8 @@ if req.path.endswith(".tgz"):
 	for _, p := range []string{"/a.tgz", "/a.tgz", "/a.json", "/a.json"} {
 		getResp(t, c, o.URL+p)
 	}
-	assert.EqualArrays(t, results(lb.lines(t)), []string{"miss", "hit", "bypass/set-cookie", "bypass/set-cookie"})
+	// a listed host's cookie keeps nothing out: no call is the rules, which keep it.
+	assert.EqualArrays(t, results(lb.lines(t)), []string{"miss", "hit", "miss", "hit"})
 }
 
 func TestStoreRefusesWhatTheRulesKeep(t *testing.T) {

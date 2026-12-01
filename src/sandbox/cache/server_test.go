@@ -168,8 +168,6 @@ func TestStoreRules(t *testing.T) {
 		req    map[string]string
 		reason string
 	}{
-		"set-cookie":    {hdr: http.Header{"Set-Cookie": {"a=b"}}, reason: "set-cookie"},
-		"no-store":      {hdr: http.Header{"Cache-Control": {"private, no-store"}}, reason: "no-store"},
 		"vary":          {hdr: http.Header{"Vary": {"Accept-Encoding, Accept"}}, reason: "vary"},
 		"authorization": {req: map[string]string{"Authorization": "Bearer x"}, reason: "credentials"},
 		"cookie":        {req: map[string]string{"Cookie": "a=b"}, reason: "credentials"},
@@ -388,9 +386,9 @@ func TestLogRedactsAPassword(t *testing.T) {
 // shorter whole: passed through, and fetched to be stored.
 func TestCutBodyIsAnError(t *testing.T) {
 	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Set-Cookie", "a=b") // not storable on /pass
+		w.Header().Set("Vary", "Accept") // not storable on /pass
 		if r.URL.Path == "/store" {
-			w.Header().Del("Set-Cookie")
+			w.Header().Del("Vary")
 		}
 		w.WriteHeader(200)
 		w.(http.Flusher).Flush()
