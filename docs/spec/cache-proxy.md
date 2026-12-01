@@ -638,7 +638,9 @@ the strict snap (`snap.md`) runs docker and local lxd, and the cache needs nothi
 
 1. plain http: bare host entries, the run's own store, the scopes and the guard, lxd's sudo rule, docker and lxd,
    the record. a url entry is a load error until the next step. this alone covers the archive.
-2. termination: url entries and `except`, the cache's CA and its delivery.
+2. termination: url entries and `except`, the cache's CA and its delivery. as built: the CA is minted per place
+   when one of its policies has a url entry, valid 30 days, its key passed by env and never written. its cert is
+   appended to a machine proxy's trust, after the pair's own CA in the bundle, so neither replaces the other.
 3. `--cache-dir`, its lock, and the check across runs.
 4. `when` and `key`, with `egress-when.md`.
 

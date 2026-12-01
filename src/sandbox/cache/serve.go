@@ -70,7 +70,12 @@ func Serve(ctx context.Context, o Options) error {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
+		// the terminated connections were hijacked: the outer server no
+		// longer waits on them.
+		done := make(chan struct{})
+		go func() { _ = s.Shutdown(sctx); close(done) }()
 		_ = srv.Shutdown(sctx)
+		<-done
 	}()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
