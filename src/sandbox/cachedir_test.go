@@ -96,7 +96,7 @@ func TestLegacyLease(t *testing.T) {
 	require.NoError(t, os.Chtimes(lease, old, old))
 	d := &memDriver{runs: []RunRecord{{Token: run, Owner: "me", Resources: []Resource{{Kind: "sandbox", Name: "c", Created: old}}}}}
 	var out bytes.Buffer
-	_, err := p.clean(t.Context(), d, CleanOptions{Place: "docker", Report: TextReport(&out)})
+	_, err := p.clean(t.Context(), d, CleanOptions{Place: "docker", Report: textReport(&out)})
 	require.NoError(t, err)
 	assert.ContainsString(t, out.String(), "removed lease "+lease)
 	_, err = os.Stat(lease)
@@ -118,10 +118,10 @@ func TestCleanTempLegacy(t *testing.T) {
 	require.NoError(t, os.Chtimes(dead, old, old))
 
 	var dry, real bytes.Buffer
-	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, true, false, TextReport(&dry)))
+	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, true, false, textReport(&dry)))
 	_, err := os.Stat(dead)
 	require.NoError(t, err)
-	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, false, false, TextReport(&real)))
+	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, false, false, textReport(&real)))
 	assert.Equal(t, real.String(), "removed temp dir "+dead+"\n"+
 		"left legacy cache dir "+legacy+": it holds only an old client id; remove it once no older pats is installed\n")
 	assert.Equal(t, dry.String(), "would remove temp dir "+dead+"\n"+
@@ -135,10 +135,10 @@ func TestCleanTempLegacy(t *testing.T) {
 	lease := filepath.Join(legacy, "run-0123456789ab.lease")
 	require.NoError(t, os.WriteFile(lease, []byte("h 1\n"), 0o644))
 	dry.Reset()
-	require.NoError(t, p.cleanTemp(map[string]bool{"0123456789ab": true}, map[string]bool{lease: true}, 24*time.Hour, true, false, TextReport(&dry)))
+	require.NoError(t, p.cleanTemp(map[string]bool{"0123456789ab": true}, map[string]bool{lease: true}, 24*time.Hour, true, false, textReport(&dry)))
 	assert.ContainsString(t, dry.String(), "left legacy cache dir")
 	dry.Reset()
-	require.NoError(t, p.cleanTemp(map[string]bool{"0123456789ab": true}, nil, 24*time.Hour, true, false, TextReport(&dry)))
+	require.NoError(t, p.cleanTemp(map[string]bool{"0123456789ab": true}, nil, 24*time.Hour, true, false, textReport(&dry)))
 	assert.That(t, !strings.Contains(dry.String(), "left legacy cache dir"), "a lease nothing removes is not gone")
 }
 

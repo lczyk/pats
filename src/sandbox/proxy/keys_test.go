@@ -64,7 +64,7 @@ func TestPlaceholder(t *testing.T) {
 func TestHoldKeys(t *testing.T) {
 	ph, err := Placeholder(testReal, nil)
 	require.NoError(t, err)
-	ok := []KeyBinding{{Name: "K", Placeholder: ph, Bind: KeyLines(bindLine)}}
+	ok := []KeyBinding{{Name: "K", Placeholder: ph, Bind: []KeyEntry{{Match: bindLine}}}}
 	_, err = holdKeys(ok, map[string]string{ph: testReal})
 	require.NoError(t, err)
 
@@ -76,10 +76,10 @@ func TestHoldKeys(t *testing.T) {
 		"no value":       {ok, map[string]string{}, "no value"},
 		"bad value":      {ok, map[string]string{ph: "short"}, "past its prefix"},
 		"length differs": {ok, map[string]string{ph: testReal + "0"}, "does not stand in"},
-		"no method":      {[]KeyBinding{{Name: "K", Placeholder: ph, Bind: KeyLines("openrouter.test/api/**")}}, map[string]string{ph: testReal}, "names a method"},
-		"bare host":      {[]KeyBinding{{Name: "K", Placeholder: ph, Bind: KeyLines("openrouter.test")}}, map[string]string{ph: testReal}, "names a method"},
-		"suffix host":    {[]KeyBinding{{Name: "K", Placeholder: ph, Bind: KeyLines("POST .openrouter.test/x")}}, map[string]string{ph: testReal}, "names a method"},
-		"ip":             {[]KeyBinding{{Name: "K", Placeholder: ph, Bind: KeyLines("POST 10.0.0.1/x")}}, map[string]string{ph: testReal}, "names a method"},
+		"no method":      {[]KeyBinding{{Name: "K", Placeholder: ph, Bind: []KeyEntry{{Match: "openrouter.test/api/**"}}}}, map[string]string{ph: testReal}, "names a method"},
+		"bare host":      {[]KeyBinding{{Name: "K", Placeholder: ph, Bind: []KeyEntry{{Match: "openrouter.test"}}}}, map[string]string{ph: testReal}, "names a method"},
+		"suffix host":    {[]KeyBinding{{Name: "K", Placeholder: ph, Bind: []KeyEntry{{Match: "POST .openrouter.test/x"}}}}, map[string]string{ph: testReal}, "names a method"},
+		"ip":             {[]KeyBinding{{Name: "K", Placeholder: ph, Bind: []KeyEntry{{Match: "POST 10.0.0.1/x"}}}}, map[string]string{ph: testReal}, "names a method"},
 		"twice":          {append(ok, ok[0]), map[string]string{ph: testReal}, "used twice"},
 		"no entry":       {[]KeyBinding{{Name: "K", Placeholder: ph}}, map[string]string{ph: testReal}, "needs"},
 		"bad header":     {[]KeyBinding{{Name: "K", Placeholder: ph, Bind: []KeyEntry{{Match: bindLine, Header: "x api"}}}}, map[string]string{ph: testReal}, "not one a key is spent in"},
@@ -518,11 +518,7 @@ func TestKeyScrubStreams(t *testing.T) {
 func TestScrubBody(t *testing.T) {
 	k := &heldKey{placeholder: strings.Repeat("P", len(testReal)), real: testReal}
 	in := "a" + testReal + "b" + testReal + "c" + testReal[:12]
-	for n := 1; n <= len(in); n += 7 {
-		r := iotest.OneByteReader(strings.NewReader(in))
-		if n > 1 {
-			r = iotest.HalfReader(strings.NewReader(in))
-		}
+	for _, r := range []io.Reader{iotest.OneByteReader(strings.NewReader(in)), iotest.HalfReader(strings.NewReader(in))} {
 		out, err := io.ReadAll(newScrubBody(io.NopCloser(r), k, nil))
 		require.NoError(t, err)
 		want := "a" + k.placeholder + "b" + k.placeholder + "c" + k.placeholder[:12]
@@ -575,7 +571,7 @@ func TestKeysShareAnEndpoint(t *testing.T) {
 	second := orPrefix + strings.Repeat("fedcba9876543210", 4)
 	ph2, err := Placeholder(second, nil)
 	require.NoError(t, err)
-	more, err := holdKeys([]KeyBinding{{Name: "B", Placeholder: ph2, Bind: KeyLines(bindLine)}}, map[string]string{ph2: second})
+	more, err := holdKeys([]KeyBinding{{Name: "B", Placeholder: ph2, Bind: []KeyEntry{{Match: bindLine}}}}, map[string]string{ph2: second})
 	require.NoError(t, err)
 	k.proxy.keys = append(k.proxy.keys, more...)
 	for ph, real := range map[string]string{k.ph: testReal, ph2: second} {

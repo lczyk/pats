@@ -289,10 +289,10 @@ func TestAuthBind(t *testing.T) {
 	assert.EqualArrays(t, d.Harnesses["pi-openrouter"].AuthBind["OPENROUTER_API_KEY"],
 		[]proxy.KeyEntry{chat, {Match: "POST openrouter.ai/api/v1/messages", Header: "X-Api-Key"}})
 	for want, bind := range map[string]map[string][]proxy.KeyEntry{
-		"is not in auth-env":     {"OTHER_KEY": proxy.KeyLines("POST a.test/x")},
+		"is not in auth-env":     {"OTHER_KEY": []proxy.KeyEntry{{Match: "POST a.test/x"}}},
 		"binds nowhere":          {"OPENROUTER_API_KEY": {}},
-		"names a method":         {"OPENROUTER_API_KEY": proxy.KeyLines("a.test/x")},
-		"names a method, a host": {"OPENROUTER_API_KEY": proxy.KeyLines("POST .a.test/x")},
+		"names a method":         {"OPENROUTER_API_KEY": []proxy.KeyEntry{{Match: "a.test/x"}}},
+		"names a method, a host": {"OPENROUTER_API_KEY": []proxy.KeyEntry{{Match: "POST .a.test/x"}}},
 		"not one a key is spent": {"OPENROUTER_API_KEY": {{Match: "POST a.test/x", Header: "Cookie"}}},
 	} {
 		d := Defaults()

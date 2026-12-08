@@ -108,7 +108,20 @@ func TestMergeEntries(t *testing.T) {
 	b, err := json.Marshal(got)
 	require.NoError(t, err)
 	assert.Equal(t, string(b), `["a.test","b.test/x**",{"match":"b.test/x**","except":["/x/ok"]},{"match":"b.test/x**","except":["/x/ok","/x/y"]},"c.test"]`)
-	assert.Len(t, base, 2)
+}
+
+// COVER: mergeEntries must not append into the caller's slice, for the reason
+// mergeHosts must not (TestMergeHostsDoesNotAliasCaller), and spare capacity
+// is again what tells a copy from an append in place.
+func TestMergeEntriesDoesNotAliasCaller(t *testing.T) {
+	shared := make([]proxy.RawEntry, 1, 4)
+	shared[0] = proxy.RawEntry{Match: "base.test"}
+
+	first := mergeEntries(shared, proxy.Lines("a.test"))
+	second := mergeEntries(shared, proxy.Lines("b.test"))
+
+	assert.Equal(t, first[1].Match, "a.test")
+	assert.Equal(t, second[1].Match, "b.test")
 }
 
 func TestEffectivePolicy(t *testing.T) {
@@ -305,8 +318,6 @@ func TestSuggestEgress(t *testing.T) {
 	assert.ContainsString(t, out.String(), "only GET and HEAD were seen")
 	assert.ContainsString(t, out.String(), "\n  methods: [GET, HEAD]\n")
 
-	_, err := os.Stat(dir)
-	require.NoError(t, err)
 	empty := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(empty, runsSubdir, "001-x"), 0o755))
 	assert.Error(t, SuggestEgress(empty, "", &out), "no egress.log")

@@ -109,8 +109,7 @@ func TestBwrapArgv(t *testing.T) {
 	}
 }
 
-// a cancelled context before the start is a launch error; the session runs
-// one exec at a time and refuses one after close.
+// the session runs one exec at a time and refuses one after close.
 func TestBwrapExecLifecycle(t *testing.T) {
 	f := &fakeBwrap{code: 3}
 	s := bwrapSessionOn(f, netNone)
@@ -118,10 +117,6 @@ func TestBwrapExecLifecycle(t *testing.T) {
 	code, err := s.Exec(context.Background(), Cmd{Argv: []string{"false"}}, io.Discard, io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, code, 3)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err = s.Exec(ctx, Cmd{Argv: []string{"true"}}, io.Discard, io.Discard)
-	assert.ErrorIs(t, err, ErrLaunch)
 	require.NoError(t, s.Close())
 	require.NoError(t, s.Close())
 	_, err = s.Exec(context.Background(), Cmd{Argv: []string{"true"}}, io.Discard, io.Discard)

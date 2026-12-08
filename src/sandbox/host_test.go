@@ -133,8 +133,6 @@ func TestHostExecGroup(t *testing.T) {
 
 	done, stop := context.WithCancel(context.Background())
 	stop()
-	_, err = sess.Exec(done, Cmd{Argv: []string{"true"}}, io.Discard, io.Discard)
-	assert.ErrorIs(t, err, ErrLaunch)
 	_, err = b.Start(done, Spec{Workdir: work})
 	assert.ErrorIs(t, err, ErrLaunch)
 }

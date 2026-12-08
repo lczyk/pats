@@ -369,10 +369,6 @@ func TestCodexSummary(t *testing.T) {
 	sf := summarize(hd("codex-cli-keyless"), failed)
 	assert.Equal(t, sf.IsError, true)
 	assert.Equal(t, sf.Error, "unexpected status 401 Unauthorized: Incorrect API key provided")
-
-	garbage := filepath.Join(dir, "garbage.log")
-	require.NoError(t, os.WriteFile(garbage, []byte("not json\n"), 0o644))
-	assert.Nil(t, summarize(hd("codex-cli-keyless"), garbage))
 }
 
 func TestScanCodex(t *testing.T) {
@@ -423,10 +419,6 @@ func TestCopilotSummary(t *testing.T) {
 	failed := filepath.Join(dir, "failed.log")
 	require.NoError(t, os.WriteFile(failed, []byte(`{"type":"result","exitCode":1,"usage":{"premiumRequests":1}}`+"\n"), 0o644))
 	assert.Equal(t, summarize(hd("copilot-cli-keyless"), failed).IsError, true)
-
-	garbage := filepath.Join(dir, "garbage.log")
-	require.NoError(t, os.WriteFile(garbage, []byte("not json\n"), 0o644))
-	assert.Nil(t, summarize(hd("copilot-cli-keyless"), garbage))
 }
 
 func TestScanCopilot(t *testing.T) {

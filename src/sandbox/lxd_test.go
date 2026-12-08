@@ -752,7 +752,7 @@ func TestLXDClean(t *testing.T) {
 		return nil
 	})
 	var out bytes.Buffer
-	_, err := l.p.clean(context.Background(), l, CleanOptions{Place: "lxd srv", Report: TextReport(&out)})
+	_, err := l.p.clean(context.Background(), l, CleanOptions{Place: "lxd srv", Report: textReport(&out)})
 	require.NoError(t, err)
 	log := strings.Join(calls, "\n")
 	for _, want := range []string{"delete srv:pats-dead", "network delete srv:patsbrdead", "network acl delete srv:patsbrdead",
@@ -769,9 +769,9 @@ func TestLXDClean(t *testing.T) {
 
 	// a dry run says what the real one then does.
 	var dry, real bytes.Buffer
-	_, err = l.p.clean(context.Background(), l, CleanOptions{Place: "lxd srv", All: true, DryRun: true, Report: TextReport(&dry)})
+	_, err = l.p.clean(context.Background(), l, CleanOptions{Place: "lxd srv", All: true, DryRun: true, Report: textReport(&dry)})
 	require.NoError(t, err)
-	_, err = l.p.clean(context.Background(), l, CleanOptions{Place: "lxd srv", All: true, Report: TextReport(&real)})
+	_, err = l.p.clean(context.Background(), l, CleanOptions{Place: "lxd srv", All: true, Report: textReport(&real)})
 	require.NoError(t, err)
 	assert.Equal(t, dry.String(), strings.ReplaceAll(real.String(), "removed", "would remove"))
 	assert.ContainsString(t, real.String(), "removed lxd srv image pats-img-k (cached)")
@@ -782,7 +782,7 @@ func TestLXDClean(t *testing.T) {
 	assert.That(t, !strings.Contains(real.String(), "pats-img-f"), "took a live run's image:\n%s", real.String())
 
 	calls = nil
-	_, err = l.p.clean(context.Background(), l, CleanOptions{Place: "lxd srv", All: true, Report: TextReport(&out)})
+	_, err = l.p.clean(context.Background(), l, CleanOptions{Place: "lxd srv", All: true, Report: textReport(&out)})
 	require.NoError(t, err)
 	log = strings.Join(calls, "\n")
 	assert.Equal(t, strings.Contains(log, "delete srv:pats-live"), false, "--all took a live run")
@@ -794,7 +794,7 @@ func TestLXDClean(t *testing.T) {
 		assert.ContainsString(t, log, "image delete srv:"+fp)
 	}
 	calls = nil
-	_, err = l.p.clean(context.Background(), l, CleanOptions{Place: "lxd srv", Force: true, Report: TextReport(&out)})
+	_, err = l.p.clean(context.Background(), l, CleanOptions{Place: "lxd srv", Force: true, Report: textReport(&out)})
 	require.NoError(t, err)
 	log = strings.Join(calls, "\n")
 	assert.ContainsString(t, log, "delete srv:pats-live")
@@ -802,7 +802,7 @@ func TestLXDClean(t *testing.T) {
 	require.That(t, up >= 0, "--force left the shared uplink:\n%s", log)
 	assert.That(t, up > strings.LastIndex(log, "delete srv:pats-"), "the uplink went before an instance on it")
 	calls = nil
-	_, err = l.p.clean(context.Background(), l, CleanOptions{Place: "lxd srv", Run: "live", Report: TextReport(&out)})
+	_, err = l.p.clean(context.Background(), l, CleanOptions{Place: "lxd srv", Run: "live", Report: textReport(&out)})
 	require.NoError(t, err)
 	log = strings.Join(calls, "\n")
 	assert.ContainsString(t, log, "delete srv:pats-live")
