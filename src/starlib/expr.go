@@ -8,12 +8,11 @@ import (
 	"go.starlark.net/syntax"
 )
 
-// Script is starlark of the one style pats takes it in: a body, run top to
-// bottom, that defines nothing pats then calls and returns nothing, and says
-// what it means by calling what it is handed (`out`). a harness's parse, an
-// egress entry's when and a cache entry's key are each one
-// (docs/spec/harness-parse.md, egress-when.md, cache-proxy.md). compiled
-// once, it is safe to run from many goroutines.
+// Script is starlark in the one style pats uses: a top-to-bottom body that
+// defines no callback and returns nothing, reporting results by calling the
+// `out` builtins it is handed. harness parse scripts and egress `when`
+// predicates both use it (docs/spec/harness-parse.md, egress-when.md).
+// compiled once, it is safe to run from many goroutines.
 type Script struct {
 	Src  string
 	prog *starlark.Program

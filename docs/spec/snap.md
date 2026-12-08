@@ -1,249 +1,126 @@
 # pats as a snap
 
-status: implemented and smoke-tested in a vm (testing, below). strict confinement, on the build-tag seams
-(`docs/spec/build-tags.md`) and the step sandbox (`docs/spec/step-sandbox.md`). ci packs it for amd64 and arm64,
-checks it in lxd containers of ubuntu 22.04, 24.04 and 26.04, runs pairs through it with docker and with lxd step
-sandboxes, and releases it to the store (`.github/workflows/snap.yml`, distribution below).
+pats is packaged as a strictly confined `core24` snap (`snap/snapcraft.yaml`) for `amd64` and `arm64`, built on the
+build-tag seams (`docs/spec/build-tags.md`) and step sandboxes (`docs/spec/step-sandbox.md`). strict confinement
+installs without `--classic` and runs under apparmor with only the access its plugs grant.
 
-## purpose and limits
+## capabilities and limits
 
-`go install` needs a go toolchain, and a clone needs `make`. a snap installs pats in one command on a linux machine
-with snapd, refreshes it, and lets a ci runner pin a channel. the snap is strict: it installs without `--classic`,
-needs no classic review, and runs under apparmor with the access its plugs grant.
+the strict snap supports:
 
-strict means a reduced pats. what it has:
+- **drivers:** docker (apt docker or the docker snap) and local lxd (the lxd snap), driven through clients shipped
+  inside the snap.
+- **steps:** step sandboxes only (`step-sandbox`).
 
-- **drivers:** docker (the docker snap or an apt docker) and local lxd (the lxd snap), through clients the snap
-  ships.
-- **steps:** in step sandboxes only (`docs/spec/step-sandbox.md`).
+what it excludes or cannot do (use a native build for these):
 
-what it does not have:
+- **host driver and host steps (`nohost`):** a strict snap cannot run host tools. configs naming a host sandbox or a
+  host step without a `step-sandbox` fail at load.
+- **bwrap (`nobwrap`):** requires user namespaces (`userns` is super-privileged in snapd's base declaration) and a
+  bundled bwrap binary.
+- **podman (`nopodman`):** cannot execute host podman, and a bundled `podman-remote` would need the `podman` plug
+  (`deny-connection: true`) plus the user's socket service.
+- **lxd remotes:** user remote configs live under `~/snap/lxd/common/config`, which `home` cannot read. local lxd
+  only.
+- **host docker config:** the shipped docker cli reads `DOCKER_CONFIG=$SNAP_USER_COMMON/docker`, not `~/.docker`.
+  private registries pulled or built through `docker` require `pats.docker login <registry>` (the snap exposes a
+  `docker` app sharing that `DOCKER_CONFIG`). pats's own oras registry requests remain anonymous
+  (`src/sandbox/registry.go`), as in a native build.
+- **no `no-new-privileges` on the docker snap:** the docker snap's daemon runs under apparmor profile
+  `snap.docker.dockerd`, and containers started with `--security-opt no-new-privileges` cannot transition to
+  `docker-default`, causing every exec to fail. pats probes `DockerRootDir` once and omits the flag under
+  `/var/snap/docker/` (`src/sandbox/engines.go`), in both snap and native builds; an agent running as root there could
+  gain privileges through a setuid binary in its image.
+- **platforms:** linux classic only. there is no snap on macos, and on ubuntu core the `docker` plug cannot connect
+  (`on-classic: false`).
 
-- **the host driver, and host steps.** a strict snap cannot run the user's tools. the build leaves them out
-  (`nohost`), so a config that names a host sandbox, or a host step without a `step-sandbox`, is a load error.
-- **bwrap.** it needs user namespaces, which a strict snap gets only through the `userns` plug. that plug is
-  super-privileged (`allow-installation: false` in snapd's base declaration), and it would need a bwrap the snap
-  ships. left out (`nobwrap`).
-- **podman.** pats drives podman through its cli, which runs without a daemon. a strict snap cannot run the host's
-  podman, and a shipped `podman-remote` would need the user's podman socket service and the `podman` plug, whose
-  base declaration has `deny-connection: true`: it connects only with a store grant. left out (`nopodman`).
-- **lxd remotes.** the user's remotes live in `~/snap/lxd/common/config`, which the `home` plug cannot read. local
-  lxd only. remotes would mean a remote config of the snap's own.
-- **the host's docker config.** the shipped cli reads `$SNAP_USER_COMMON/docker`, not `~/.docker`, so a host
-  `docker login` to a private registry does not reach it. pats pulls images and builds them through that cli
-  (`src/sandbox/container_driver.go`, `build.go`), so a private `image:` or a `build:` context that pulls from a
-  private registry needs a login through the snap's own cli: `pats.docker login <registry>` (an app the snap
-  exposes for that, below). pats's own registry requests (digest checks, the proxy binary) go through oras and are
-  anonymous (`src/sandbox/registry.go`), as in a native build.
-- **no `no-new-privileges` on the docker snap.** its daemon is confined (`snap.docker.dockerd`), and a container
-  started with `--security-opt no-new-privileges` cannot leave that profile for `docker-default`: apparmor denies
-  every exec in it ("no new privs"), and the container dies at start. so pats asks the daemon its root dir once, and
-  under `/var/snap/docker/` leaves the flag off the agent and the egress sidecar (`src/sandbox/engines.go`). an agent
-  run as root there could gain privileges through a setuid binary in its image. this is the docker snap, not the
-  strict snap: a native build does the same.
-- **macos, ubuntu core.** no snap on macos. on ubuntu core the `docker` plug cannot connect
-  (`deny-connection: on-classic: false`).
+## build and shipped clients
 
-a project that needs any of these runs a native build.
-
-## the build
-
-- **tags:** `nohost`, `nobwrap`, `nopodman`, passed by the part's own build. `pats --version` names the tags
-  a build was made with.
-- **static**, as before: under lxd, `proxyBinary` (`src/sandbox/lxd_egress.go`) copies `os.Executable()` into the
-  proxy instance, and a dynamic binary would fail there. spread's `snap/basics` task
-  (`docs/spec/spread.md`) fails when `readelf -l` finds an `INTERP` header in the installed binary.
-- **no upx.** the snap builds with `go install` in the go plugin's environment, not `make`. the plugin's own build
-  is not used: it runs `go mod download all` first, which adds lines to `go.sum`, and the toolchain then stamps a
-  clean commit as modified, so `pats --version` and the pins would say `dirty`. `snap/basics` fails when the
-  installed binary is stamped as modified, or when its commit is not the one the snap's version names (none, for a
-  release).
-- **the clients the snap ships**, so pats keeps driving engines through their clis (`cliRunner`,
-  `src/sandbox/process.go`) and gains no second way to drive one:
-  - `lxc`: built from a pinned `canonical/lxd` tag by the go plugin, with `CGO_ENABLED=0`. the plugin builds
-    `./...`, daemon and cgo included, so the part's `source-subdir` is `lxc`: `./...` from there is the client alone.
-  - `docker`: the docker cli, not built: docker's published static tarball for the arch, checked against a sha256.
-  - `docker-buildx`: the buildx plugin from a pinned `docker/buildx` release, static. pats runs `docker build`
-    (`src/sandbox/build.go`), and without buildx the docker cli falls back to the deprecated legacy builder, which
-    rejects buildkit-only dockerfiles (`RUN --mount`). a host's buildx is out of the snap's reach, so the snap ships
-    its own. the cli finds plugins under `$DOCKER_CONFIG/cli-plugins`. the snap sets `DOCKER_CONFIG` to
-    `$SNAP_USER_COMMON/docker`, and a command-chain script links the revision's buildx there on every launch.
-    a private-registry login made with the host's `docker login` (`~/.docker/config.json`) is not seen (limits).
-  - `lxc` and `docker` land in the snap's `bin/`, first on `PATH`. buildx stays under `lib/`, linked as above. their
-    versions are pinned in `snapcraft.yaml` and bumped by hand. the docker cli tarball and the buildx binary come from
-    one part, `docker`, and are checked against a sha256 per arch in its own pull (`source-checksum` cannot vary by
-    arch), so a bump changes the hashes with the version.
-- **version and grade:** unchanged from the classic design. a clean tree whose HEAD is the tag `v$VERSION` (asked of
-  the tag itself, so another tag on the same commit does not hide it) builds with
-  `-buildvcs=false` and is that release, keyed like a `go install` of it in `releaseBuild`
-  (`src/sandbox/images.go`). any other tree carries its commit, is `VERSION+git<sha7>` and counts as a dev build.
-  `grade` is `devel` for a pre-release.
-
-`platforms` builds amd64 and arm64, natively, matching the published images.
+- **pats binary:** built statically (`CGO_ENABLED=0`, `-trimpath`, no upx) via
+  `go install -tags=nohost,nobwrap,nopodman ./...` in `override-build` rather than the go plugin's default build
+  (which runs `go mod download all`, modifying `go.sum` and stamping a clean checkout dirty). static linking is
+  required because lxd pushes `os.Executable()` into its proxy instance (`src/sandbox/lxd_egress.go`).
+- **version and grade:** a clean tree whose `HEAD` is tag `v$VERSION` builds with `-buildvcs=false` and version
+  `$VERSION` (matching the release's lxd proxy image key in `src/sandbox/images.go`); any other tree keeps vcs info
+  and gets version `$VERSION+git<sha7>`. versions with a `-` suffix get `grade: devel`, otherwise `stable`.
+- **shipped clients** (pinned in `snap/snapcraft.yaml`, bumped manually):
+  - `lxc`: static go build from a pinned `canonical/lxd` tag (`lxd-6.10.1`) with `source-subdir: lxc` so only the
+    client is compiled.
+  - `docker` and `docker-buildx`: downloaded from pinned upstream static releases (`28.5.1` and `0.29.1`) and verified
+    against per-arch sha256 sums in `override-pull`. `docker` and `lxc` land in `$SNAP/bin` (first on `PATH`);
+    `docker-buildx` sits in `$SNAP/lib/docker/cli-plugins/` and the `bin/docker-plugins` command-chain script symlinks
+    it into `$DOCKER_CONFIG/cli-plugins` on each launch so `docker build` uses buildkit instead of the deprecated
+    legacy builder.
 
 ## plugs
 
-- **`network`, `network-bind`:** registries, providers, the egress proxy's listener. connect automatically.
-- **`home`:** the project, its runs, the real home's non-hidden files. connects automatically on classic distros.
-- **`docker`:** the docker socket, apt docker or the docker snap. connected by hand until the store grants
-  auto-connect.
-- **`lxd`:** the lxd snap's socket. connected by hand until the store grants auto-connect.
+- **`network`, `network-bind`, `home`:** auto-connected (on classic distros for `home`).
+- **`docker`:** manual until store auto-connect is granted -- `snap connect pats:docker` for apt docker
+  (`/run/docker.sock`) or `snap connect pats:docker docker:docker-daemon` for the docker snap.
+- **`lxd`:** manual until store auto-connect is granted -- `snap connect pats:lxd lxd:lxd`. the snap sets
+  `LXD_DIR=/var/snap/lxd/common/lxd`.
 
-- **docker:** `snap connect pats:docker` for an apt docker (`/run/docker.sock`), `snap connect pats:docker
-  docker:docker-daemon` for the docker snap. the user must be able to use the socket, as today (the `docker` group).
-- **lxd:** `snap connect pats:lxd lxd:lxd`. the snap sets `LXD_DIR=/var/snap/lxd/common/lxd` so its `lxc` finds the
-  lxd snap's socket. the user must be in the `lxd` group, as today.
-- **store requests:** auto-connect for `docker` and `lxd`, each a forum request, far smaller than a classic review.
-  until then the snap works with the manual connects. keyless harnesses need no plug (below).
-- a run whose engine plug is not connected fails at the engine's first call with the socket's permission error.
+the user must still belong to the `docker` or `lxd` group. an unconnected plug fails at the first engine call with a
+socket permission error.
 
-## what pats can read and write
+## paths and environment
 
-- **its own state:** `$SNAP_USER_COMMON` (`~/snap/pats/common`). the snap sets `XDG_CACHE_HOME` to
-  `$SNAP_USER_COMMON/cache`, and `CacheDir` appends `pats` (`src/sandbox/cachedir.go`), so the cache
-  (`docs/spec/cache-dir.md`) is `~/snap/pats/common/cache/pats`, not in the per-revision `$SNAP_USER_DATA` that a
-  refresh copies. it survives refreshes. the machine file (`docs/spec/machine-file.md`) is beside it for the
-  same reason: the snap sets `XDG_CONFIG_HOME` to `$SNAP_USER_COMMON/config`, so the file is
-  `~/snap/pats/common/config/pats/machine.yaml`. the shipped clients are not moved by it: `lxc` reads
-  `$HOME/.config/lxc` whatever `XDG_CONFIG_HOME` says, and the docker cli reads `DOCKER_CONFIG`.
-- **projects:** under the real home (`$SNAP_REAL_HOME`) and not in a hidden directory, through `home`. the runs dir
-  sits in the project (`.pats/runs`), which `home` reaches since only hidden directories at the top of the home are
-  denied, not hidden ones below a project. not under `~/bin`, where `home` denies writes, so a project there can
-  create no runs. not under `~/snap`, which `home` leaves out: another snap's data (`~/snap/code/common/...`) is
-  out of reach, and only pats's own (`~/snap/pats`) is in. `home`'s rules are `owner` rules, so the project's files
-  must belong to the user who runs pats: a checkout owned by another user or by root, even if readable to the group,
-  is out of reach.
-- **not:** a project under `/srv`, `/opt` or another place outside the home, or under `/tmp`, which a strict snap
-  gets privately. a project in a hidden directory at the top of the home (`~/.work/...`). the home's dotfiles.
-- **the docker snap's view.** the docker snap's daemon sees host paths under the home. pats binds its cache and the
-  project into containers (`src/sandbox/tmp.go`), so both must be visible to it: the project under the home, the
-  cache under `~/snap/pats/common`. the daemon does see `~/snap/pats/common/...` (testing, below), so the cache stays
-  there.
+- **state:** `XDG_CACHE_HOME` is `$SNAP_USER_COMMON/cache` (cache at `~/snap/pats/common/cache/pats`,
+  `docs/spec/cache-dir.md`) and `XDG_CONFIG_HOME` is `$SNAP_USER_COMMON/config` (machine file at
+  `~/snap/pats/common/config/pats/machine.yaml`, `docs/spec/machine-file.md`). keeping both under `$SNAP_USER_COMMON`
+  preserves them across refreshes without copying. the docker snap's daemon can bind-mount paths under
+  `~/snap/pats/common`.
+- **projects:** must sit under `$SNAP_REAL_HOME`, owned by the running user, and outside top-level hidden directories
+  (`~/.work`), `~/bin` (read-only under `home`), `~/snap` (other snaps' data), `/tmp` (snap-private), and paths
+  outside `$HOME` (`/srv`, `/opt`). hidden subdirectories inside a project (such as `.pats/runs`) are reachable.
+- **environment:** `HOME` is `~/snap/pats/<rev>`, so pats uses `$SNAP_REAL_HOME` whenever it refers to the user's real
+  home (keyless logins, step-sandbox tree guard, docker snap visibility). `XDG_RUNTIME_DIR` and `/tmp` are
+  snap-private. `SNAP_*` variables reach the shipped clients and are never forwarded into sandboxes.
 
 ## keyless harnesses
 
-`claude-cli-keyless` and `codex-cli-keyless` copy the user's login (`~/.claude/.credentials.json`,
-`~/.codex/auth.json`, `agent.HostCredsFile`) into the agent's home (`harnessHome`, `internal/eval/harness.go`). a
-strict snap cannot read either: both sit in hidden directories, which `home` denies, and `HostCredsFile` looks under
-`os.UserHomeDir()`, which under strict is `~/snap/pats/<rev>`. no plug is added for them. instead:
+default login files (`~/.claude/.credentials.json`, `~/.codex/auth.json`) live in hidden top-level directories that
+`home` denies (symlinks to them also fail apparmor checks).
 
-- **`PATS_CLAUDE_AUTH_PATH` and `PATS_CODEX_AUTH_PATH`** name the login file to copy, in every build, not only the
-  snap. unset, pats reads today's default under the real home (`$SNAP_REAL_HOME` when set). set, pats reads that
-  path and nothing else: a path that does not exist or cannot be read fails preflight, naming the variable, rather
-  than falling back to the default. in the snap the path lies where `home` reaches (above), e.g.
-  `~/pats-auth/codex.json`, `0600`. a symlink to the dotfile does not help, since apparmor checks the link's target,
-  which is hidden.
-- **claude has a second way in already:** `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) is forwarded to
-  `claude-cli-keyless` (its `auth-env` in `internal/machine/defaults.yaml`, forwarded by `agent.CredEnv`), which
-  keeps it keyless. it needs no file, so it suits the snap and ci best. `PATS_CLAUDE_AUTH_PATH` is there for parity
-  with codex, whose subscription login has no environment form: `CODEX_API_KEY` and `OPENAI_API_KEY` would turn it
-  into api billing.
-- **a copy goes stale.** the host's claude or codex refreshes its own login and can rotate the refresh token, after
-  which a copied file stops working. keeping it fresh is the user's: re-copy, or in ci write it from the secret on
-  every run.
-- **in the snap with neither set**, the default path is unreadable. preflight then fails the keyless harness,
-  naming the variable to set, where a native build only warns that no creds were forwarded.
+- `PATS_<CLI>_AUTH_PATH` (`PATS_CLAUDE_AUTH_PATH`, `PATS_CODEX_AUTH_PATH`, available in every build) points to a
+  readable copy under a `home`-reachable path (e.g. `~/pats-auth/codex.json`, mode `0600`). when set, a missing or
+  unreadable path fails preflight immediately naming the variable rather than falling back (`internal/agent/agent.go`).
+- when unset and the default path is unreadable (strict snap) with no token variable set, preflight fails naming the
+  variable.
+- for `claude-cli-keyless`, `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) is forwarded via `auth-env`,
+  requires no file, and suppresses the unreadable-default error (`internal/eval/harness.go`). copied login files go
+  stale if the host cli rotates its refresh token.
 
-## the host's ca store
+## host ca store, clean, and refreshes
 
-pats's own process makes tls connections to registries (`pats init`, oras). the credential preflight runs the
-harness in a real sandbox (`internal/eval/preflight.go`), so it trusts what the sandbox trusts (below), not pats.
-go reads the system roots from `/etc/ssl/certs`, and a strict core24 snap sees the host's: the same bundle, a ca
-added to the host's store included (testing, below). so a company ca on the host reaches pats with nothing to set.
+- **ca store:** core24 exposes the host's `/etc/ssl/certs`, so pats's own tls connections (such as oras registry
+  calls) trust host-installed ca certificates automatically. sandboxes and egress proxies run in their own containers
+  or instances and use their image roots plus machine-proxy trust (`src/sandbox/machineproxy.go`).
+- **`pats clean` across installs:** a snap install and a native install have separate caches and client ids. under
+  docker, each treats the other's containers as foreign (`pats clean --all` removes them). under lxd, both read the
+  server-side lease first, so either cleans the other's dead runs and leaves fresh ones alone.
+- **refreshes:** snapd's refresh app awareness holds refreshes while `pats` runs (up to snapd's limit) when cgroup
+  tracking succeeds; ci runners can pin with `snap refresh --hold pats`. a running process retains its
+  `/snap/pats/<rev>` mount while that revision is kept (`refresh.retain`), and `$SNAP_USER_COMMON` is shared across
+  revisions.
 
-this covers pats's own process only. the sandbox, the preflight's included, and the egress proxy each run in a
-container or instance of their own, and trust what pats gives them there today: the sandbox image's roots, plus the
-machine proxy's trust when a machine proxy is set (`src/sandbox/machineproxy.go`, which reads `SSL_CERT_FILE` only
-then). a provider or other destination behind a company ca with no machine proxy needs that ca in the sandbox image,
-in the snap as in a native build.
+## distribution and ci
 
-## the environment under snap run
+`.github/workflows/snap.yml` builds and publishes the `pats` snap on track `latest`:
 
-strict changes more than classic did:
+- **channels:** pushes to `main` publish to `edge` (`VERSION+git<sha7>`); `v*` tags (pre-releases and releases alike)
+  publish to `beta`. `candidate` and `stable` are promoted manually.
+- **testing:** `spread-snap` runs spread's smoke suite on pull requests and `main` pushes, and the full suite across
+  ubuntu 22.04, 24.04, and 26.04 on `v*` tags, pull requests changing `VERSION`, weekly schedules, and manual
+  dispatches (`docs/spec/spread.md`).
+- **publishing:** one `publish` job per channel runs at a time, checks that a beta tag equals `v$VERSION`, waits until
+  `sandbox:v$VERSION` and `egress-proxy:v$VERSION` exist in ghcr (every snap pins the images of its `VERSION`),
+  verifies no newer non-markdown commit is on `main` (edge) or newer `v*` tag sits on a descendant (beta), and
+  releases `amd64` then `arm64` using `SNAPCRAFT_STORE_CREDENTIALS`. an arch failure after the first arch succeeds
+  leaves the channel split until the latest run is re-run.
 
-- `HOME` is `~/snap/pats/<rev>`. pats uses the real home (`$SNAP_REAL_HOME`) wherever it means the user's home: the
-  keyless logins, the step-sandbox tree walk's guard, the docker snap's visibility rule.
-- `XDG_RUNTIME_DIR` is `/run/user/<uid>/snap.pats`. nothing pats ships reads it: rootless podman is out.
-- `TMPDIR` and `/tmp` are the snap's own. pats already keeps temp dirs under the cache, not `/tmp`
-  (`src/sandbox/tmp.go`), since a confined daemon cannot see the host's `/tmp` either.
-- `SNAP_*` reach the shipped clients and nothing else: steps run in sandboxes, which get only what pats sets.
+## current gaps
 
-## pats clean across installs
-
-a snap and a native install on one machine have separate caches (`~/snap/pats/common/cache/pats` and
-`~/.cache/pats`), so separate client ids (`src/sandbox/clientid.go`). the owner label on every container carries
-the client id (`pats.owner=<host>/<uid>/<client>`, `docs/spec/cache-dir.md`), so it depends on the driver:
-
-- **docker:** each install's `pats clean` sees the other's containers as another client's, as it sees another
-  machine's, and leaves them alone. `pats clean --all` takes them, as it takes another machine's.
-- **lxd:** a run's instances are judged by the lease the run keeps on the lxd server (`src/sandbox/lxd_clean.go`,
-  `clean.go`), which every client reads, before ownership. so either install's `pats clean` removes the other's
-  runs whose lease is stale, and never one whose lease is fresh, `--all` or not. a dead run is dead whoever made it.
-
-two installs are two clients, and the lxd server's lease is the one judge both share.
-
-## refreshes
-
-- snapd's refresh app awareness holds a refresh while a `pats` process runs, up to snapd's limit (14 days by
-  default), when `snap run` can track the process in its own cgroup. where it cannot, the refresh is not held, and
-  `snap run` says so only under `--debug-log`. a ci runner that must not be refreshed mid-run holds refreshes
-  itself (`snap refresh --hold pats`).
-- a run that outlives a refresh keeps its own revision's mount, `/snap/pats/<rev>`, while snapd keeps that revision
-  (`refresh.retain`), and the lxd proxy binary it pushed came from there.
-- the cache lives in `$SNAP_USER_COMMON` (above), shared by every revision, and its format is the same across
-  versions.
-
-## distribution
-
-- **name:** `pats`, registered.
-- **channels:** track `latest`. a push to `main` goes to `edge` (a dev build, `VERSION+git<sha7>`), a
-  release tag to `beta`, a pre-release (`v1.1.0-beta.N`) and a release (`v1.0.0`) alike. `candidate` and `stable`
-  are released by hand, and start with 1.0. 0.x is not snapped.
-- **store requests** (plugs, above) are separate from publishing: a strict snap releases without them, with manual
-  connects.
-- **publishing:** the `publish` job, once spread's snap suites pass, with a store credential limited to
-  `pats` on `edge` and `beta` in the repo's `SNAPCRAFT_STORE_CREDENTIALS`. every snap, a dev build on edge too,
-  pins the images of its `VERSION` (`src/sandbox/images.go` decides by the version string alone), so the job waits
-  until `sandbox:v$VERSION` and `egress-proxy:v$VERSION` are in the registry: a release commit reaches `main` before
-  its tag, and its images come only with the tag's `publish_images`. a snap never reaches users before its images.
-  one publish job per channel runs at a time, across runs and release tags, and releases both arches in turn. right
-  before it releases it checks it is the newest: for edge, no commit that starts a run has reached `main` since its
-  own (one touching only markdown does not, so a run whose push ends in one counts from the last that does); for
-  beta, no other release tag sits on a descendant of its commit (no version ordering needed). otherwise it releases nothing, since
-  github does not start runs in push order and a re-run keeps its run's commit: the newer run releases. a newer run
-  that fails leaves the channel on the older snap until the next push. an arch that fails after the other went out
-  leaves the channel split until the job is re-run. re-run only the latest run: a re-run queues in its group and
-  replaces a newer waiting run, and then, not the newest, releases nothing. the readme's install line comes with the first snap the store
-  accepts.
-
-## testing
-
-a smoke test of a built snap, in an ephemeral ubuntu 26.04 lxd vm, through pats only. checked on 2026-11-10, snapd
-2.78, snapcraft 9.2.1, lxd 6.10.1 and 5.21.9, docker 29.1.3 (apt) and 29.8.0 (snap), with dev builds
-(`1.0.0-beta.11+git9f4e167`, then `+git16a1bc3` with the docker snap's flag change):
-
-- **build and install:** `snapcraft pack` built it, with the lxc, docker cli and buildx parts. `snap install
-  --dangerous` installed it, strict, and `snap connect pats:docker` / `pats:lxd lxd:lxd` connected its plugs.
-  `pats --version` names the tags (`nohost,nobwrap,nopodman`), and the binary has no `INTERP`.
-- **load errors:** a host sandbox reads `driver "host" is not in this build`, and a host step without a
-  `step-sandbox` reads `stage needs a step-sandbox: this build runs no host steps`.
-- **apt docker:** `pats init` pinned the sandboxes and built a `build:` context through the shipped buildx. a pair
-  with a stub agent ran `stage` and `collect` in a docker step sandbox (as the host uid, `bin/` on `PATH`, the box's
-  own `HOME`), its metadata names the step sandbox, and `pats score` ran its scorer in one.
-- **lxd:** the same through an lxd step sandbox behind an `egress:` policy, its audits in the pair dir and in
-  `.steps/`. the cache is at `~/snap/pats/common/cache/pats`. the same again on lxd 5.21: the snap's 6.10.1 `lxc`
-  drives a 5.21 server.
-- **docker snap:** its daemon sees binds under `~/snap/pats/common`. with `no-new-privileges` left off (limits,
-  above) the pair, its step sandbox and the scorer ran as on the apt docker.
-- **ca store:** the snap reads the host's `/etc/ssl` bundle, a ca just added to the host's store included.
-- **clean:** `pats clean -n` after the runs had nothing left to take.
-
-the credential preflight of a real harness needs a real key, so the pair's agent was a stub; keyless logins through
-`PATS_*_AUTH_PATH` are covered by unit tests, not by this run. ci runs all of it but the ca store on each arch, as
-spread's snap suites (`docs/spec/spread.md`).
-
-## to decide later
-
-- a `pats.lxc` app for remotes, if local lxd is not enough.
-- podman, once the store grants the plug or pats has a reason to ship `podman-remote`.
-- shell completions, once pats has them.
+- no `pats.lxc` app for managing lxd remotes.
+- no podman support.
+- no shell completions.

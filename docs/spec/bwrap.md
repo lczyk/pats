@@ -1,60 +1,50 @@
 # the bwrap driver
 
-status: implemented.
-
 ## purpose and limits
 
-docker, podman and lxd each need a daemon or a server, and the machine pats runs on does not always have one: an
-lxd container or vm made for a run, a ci runner with no docker, a laptop where a daemon is more than the job needs.
 the bwrap driver runs each sandbox with [bubblewrap](https://github.com/containers/bubblewrap): unprivileged linux
-namespaces over the pinned image's filesystem, started by the invoking user, with no daemon and no root at run time.
-the agent sees the image, not the host; its egress is enforced the way docker's is, by a sandbox with no route out
-but pats's proxy.
+namespaces over an unpacked registry image, started by the invoking user with no daemon and no root at run time.
+the agent sees the image rather than the host, and egress is enforced through pats's proxy on a network namespace
+with no route out.
 
-it is not for a task that needs containers or vms of its own (spread tests, an lxd or docker inside): a bwrap sandbox
-has one uid, no capabilities for the agent, and `no_new_privs`, so nothing nested starts. such a task takes the lxd
-driver with `security.nesting`, an lxd vm, or the host driver (`host-driver.md`).
+bwrap is not for tasks that need nested containers or vms (docker, lxd, or spread inside the sandbox): it gives the
+agent one uid, no capabilities and `no_new_privs`. use the lxd driver (`nested.md`) or the host driver
+(`host-driver.md`) for those.
 
-the limits it accepts:
+limits:
 
-- **one uid.** an unprivileged user namespace maps one id: the user pats runs as. inside, every file of the rootfs
-  belongs to whoever the current exec runs as: root for `prepare`, the agent's uid for the agent. so the agent owns
-  the image's files and may change any of them (in its own overlay, never the stored rootfs), `chown` to any other
-  id fails, and a package whose install chowns to a system user does not install.
-- **no setuid, no sudo.** bwrap sets `no_new_privs`, so `sudo` and every setuid binary fail inside. `sudo: true` is a
-  load error.
-- **the host's kernel.** namespaces share the kernel, as a rootless container does; a kernel bug reachable from a
-  user namespace reaches the host. a vm is the stronger boundary.
-- **nothing outlives an exec.** each exec is its own bwrap with its own pid namespace (below): a daemon that `prepare`
-  starts is gone when `prepare` ends, unlike in a container, where it keeps running into the agent's exec.
-- **no resource limits** in v1 (below, "later").
-- **gzip, zstd or plain layers.** go's standard library has no zstd, so a zstd layer is read with
-  `klauspost/compress`, a module with no requirements of its own. one that asks its reader for a window over 128 MiB
-  is refused, as the zstd cli refuses it unasked.
-- **the proxy is a child of pats**, as under the host driver: on linux the kernel ends it when pats dies.
+- **one uid.** an unprivileged user namespace maps only the invoking user. every file in the rootfs belongs to the
+  current exec's uid (uid 0 during `prepare`, host uid during the agent run). the agent can modify image files inside
+  its own overlay (never the stored rootfs), `chown` to another id fails, and package installs that chown to a system
+  user fail.
+- **no setuid or sudo.** bwrap sets `no_new_privs`, so `sudo` and setuid binaries fail; `sudo: true` is a load error.
+- **shared host kernel.** namespaces share the host kernel like a rootless container; a vm is the stronger boundary.
+- **nothing outlives an exec.** each exec runs its own `bwrap` process and pid namespace, so background daemons
+  started by `prepare` exit when `prepare` ends.
+- **no resource limits** (`limits:` is refused) and **anonymous registry pulls only** (no private registry auth).
+- **layer compression.** gzip, zstd (via `klauspost/compress`, capped at a 128 MiB window) and uncompressed tar.
+- **proxy lifetime.** the proxy runs as a host child of pats; on linux the kernel ends it if pats dies.
+- **build tag.** building with `-tags nobwrap` omits the driver (`build-tags.md`).
 
 ## platform and preflight
 
-linux only. it needs:
+linux only. requires `bwrap` 0.10 or later on `PATH` (for `--overlay`), unprivileged user namespaces allowed for
+`bwrap`, and unprivileged overlayfs (linux 5.11+).
 
-- `bwrap` 0.10 or later on `PATH`, for `--overlay`.
-- unprivileged user namespaces allowed for `bwrap`, and unprivileged overlayfs (linux 5.11 or later).
+preflight runs `bwrap --version`; a missing or older binary fails start with the version found and the version
+needed. user-namespace and overlayfs errors surface from `bwrap` on the first exec with the sandbox name attached.
+on non-linux hosts, `pats.yaml` still loads so one config can serve macos and linux; starting a selected bwrap pair
+fails.
 
-preflight checks the first: `bwrap --version`, and a missing or older bwrap is a start error naming the version found
-and the one needed. pats does not work around a host that falls short: the rest shows as bwrap's own error on the
-first exec, which pats passes on with the sandbox's name. on macos, or any os but linux, a selected pair on a bwrap
-sandbox is a start error; `pats.yaml` itself loads anywhere, so one config serves a mac with docker and a linux runner
-with bwrap.
+checked environments (ubuntu cloud images on lxd, archive bubblewrap):
 
-where it runs, as checked (ubuntu cloud images on lxd, bubblewrap from the archive), for the docs:
-
-| pats runs in | bwrap |
+| host environment | bwrap behaviour |
 |---|---|
-| ubuntu 26.04 vm (bwrap 0.11.1) | works as shipped: apparmor's `bwrap-userns-restrict` profile lets it make namespaces |
-| ubuntu 24.04 vm (bwrap 0.9.0) | no: no `--overlay`, and apparmor refuses the user namespace until the sysctl is lifted |
-| an lxd container (26.04 in a 26.04 vm) | works with `security.nesting=true`; without it a fresh `/proc` cannot be mounted |
-| an lxd container (24.04) | namespaces work with nesting, but its bwrap 0.9.0 has no `--overlay` |
-| a docker container | only with `--security-opt seccomp=unconfined`, `apparmor=unconfined` and `systempaths=unconfined`, and the pats cache on a volume: overlayfs refuses an upper or lower dir on the container's own overlay root, even under `--privileged` |
+| ubuntu 26.04 vm (bwrap 0.11.1) | works out of the box (`bwrap-userns-restrict` apparmor profile permits userns) |
+| ubuntu 24.04 vm (bwrap 0.9.0) | fails: no `--overlay`, and apparmor blocks userns unless relaxed |
+| lxd container (26.04 in 26.04 vm) | works with `security.nesting=true`; without it, mounting a fresh `/proc` fails |
+| lxd container (24.04) | userns works with nesting, but bwrap 0.9.0 lacks `--overlay` |
+| docker container | requires seccomp, apparmor and systempaths unconfined plus cache on a volume (overlayfs rejects upper/lower on the container's own overlay root even under `--privileged`) |
 
 ## configuration
 
@@ -64,139 +54,94 @@ sandboxes:
   items:
     light:
       driver: bwrap
-      image: ghcr.io/lczyk/pats/sandbox:26.04   # optional: the pats sandbox image by default, as under docker
+      image: ghcr.io/lczyk/pats/sandbox:26.04   # optional; defaults to the published pats sandbox image
       egress:
         allow:
           - .ubuntu.com
 ```
 
-- `image`, `egress` (a mapping or `none`), `env` and `max-parallel` are allowed; a task's `prepare` runs as root (in
-  the namespace, above).
-- keys bwrap cannot honour are load errors, each naming the key: `build`, `base`, `provision`, `limits`, `sudo`
-  (sandbox or task), `vm`, `remote`, `profiles`, `config`, `egress.image`.
+- allowed keys: `image`, `egress` (a mapping or `none`), `key-proxy` (with an egress mapping), `env`, `max-parallel`.
+  `prepare` runs as root inside the namespace.
+- refused at load (each named): `build`, `base`, `provision`, `limits`, `sudo` (sandbox or task), `vm`, `remote`,
+  `profiles`, `config`, `egress.image`, `nested`, `sand-not-boxed`.
 
-## images
+## image store and harness trees
 
-an image is a registry ref, as under docker, and pinned the same way: `pats init` resolves it to a digest and records
-the pin under the target `bwrap:<hostname>`. there is no daemon to hold it, so pats does:
+`pats init` resolves the registry ref to a digest via `oras-go` (`registry.go`, verifying manifest and blob digests
+and sizes) and records the pin under target `bwrap:<hostname>`. files live under `<cache>/bwrap/`:
 
-- **fetch** the manifest for the host's architecture and its layers from the registry with `oras-go`, the client
-  the lxd driver fetches its proxy binary with too (`registry.go`): the token exchange, and every manifest and blob
-  checked against its digest and size, are its work. anonymous pulls only: a public image.
-- **unpack** the layers in order into the store, `<cache>/bwrap/rootfs/<digest>/`, as the invoking user: whiteouts
-  and opaque dirs applied, the image config's `Env` kept beside it (`<digest>.env.json`), device nodes skipped
-  (bwrap supplies `/dev`), setuid and setgid bits dropped, ownership not kept (one uid, above), and an entry whose
-  path or link target leaves the rootfs refused. every entry is written through an `os.Root` of the rootfs: one that
-  reaches past a symlink a lower layer left (a merged `/usr`'s `bin`) lands where that leads inside the rootfs, and
-  one past a link that leaves it, or an absolute one, is refused. it unpacks into
-  `<digest>.new` and renames when complete, holding `<digest>.lock` exclusively from the first byte to the rename:
-  a second init waits and then finds the rootfs there, and clean removes a `.new` only when it gets that lock without
-  waiting, so it never takes an unpack in progress, only a crashed one's.
-- **stamps**: init runs `stampScript` (`stamps.go`) once in a throwaway session of the new rootfs, as docker's
-  `Stamps` does in a throwaway container, and stores the harness versions beside it as `<digest>.json`; `Stamps`
-  reads that file, so metadata's `components` and the pin drift warnings work as under docker.
-- **harness clis**: bwrap builds no image, so the clis a sandbox's agents run are not in its rootfs. init unpacks
-  each into the store as a tree of its own, `<cache>/bwrap/harness/<tree>/`, and a session stacks the trees its pin
-  records over the rootfs as further lower dirs, held and checked as the rootfs is (`harness-images.md`). init's
-  stamps for such a sandbox are of a session with its trees, and are kept in the pin, not beside the rootfs.
-- **in use**: every session holds a shared `flock` on `<digest>.lock` while it runs; `RemoveImage` takes it
-  exclusively without waiting and refuses an image in use, as docker refuses removing a running container's image.
-  a lock ends with its process, so a crash never leaves an image stuck.
+- **`rootfs/<key>/`** (`<key>` is the digest with `:` replaced by `-`): layers unpacked in order as the invoking
+  user, applying whiteouts and opaque dirs, skipping device nodes (bwrap provides `/dev`), stripping setuid/setgid
+  bits and dropping ownership. every write goes through `os.Root` rooted at the unpack dir so `..` paths, absolute
+  link targets and writes traversing symlinks outside the rootfs are refused.
+- **`rootfs/<key>.env.json`**: image config `Env`, replayed on exec so image `PATH` and defaults hold.
+- **`rootfs/<key>.json`**: cached `stampScript` output for the bare rootfs.
+- **`rootfs/<key>.lock`**: `flock` coordination. unpack writes into `rootfs/<key>.new` (downloading blobs under
+  `rootfs/<key>.dl`) while holding an exclusive lock and renames on completion; concurrent pulls wait and reuse the
+  result. running sessions hold a shared lock; `RemoveImage` takes a non-blocking exclusive lock and refuses images
+  in use. `CleanTemp` removes `.new` and `.dl` dirs only when it acquires the non-blocking exclusive lock, so active
+  unpacks are never touched.
+- **`refs/<sha256(normalised-ref)>`**: maps normalised image refs to their stored digest.
+- **`harness/<tree-id>/`** and `.lock`: harness cli trees (`TreeHost` interface, `harness-images.md`). a session
+  stacks the pin's trees over the rootfs using extra `--overlay-src` flags (rootfs first, trees lowest first), locked
+  the same way as the rootfs. `StampsOver` runs `stampScript` over a throwaway session with those trees (stored in
+  the pin, not beside the rootfs). `CleanHarness` (`pats clean --all`) purges unused harness trees.
+- **`pats-<version>-<arch>`**: static linux forwarder binary fetched during `pats init` when the running `pats`
+  binary is dynamically linked.
 
-on the `Driver` interface (`sandbox-seams.md`): `Resolve`, `Images`, `Pull`, `Stamps` and `RemoveImage` work on the
-store; `Upstream` is `RegistryDigest`; `Build` is unsupported in v1; `Runs` lists nothing, since nothing of a run
-outlives pats but files (below, "clean"). there is no proxy image: the proxy runs on the host, so init pins none for
-a bwrap sandbox and `usePins` asks for none, as the host driver's `init` makes nothing. `ProxyImage` instead makes
-the forwarder's binary present (below, "egress"), so a run never fetches.
+on `Driver` (`sandbox-seams.md`): `Resolve`, `Images`, `Pull`, `Stamps`, `RemoveImage`, `Upstream` (`RegistryDigest`)
+and `TreeHost` (`PlaceTrees`, `MissingTree`, `StampsOver`) are supported. `Build` is unsupported; `Runs` lists
+nothing (no daemon state outlives pats); `ProxyImage` ensures the forwarder binary is present (no proxy image is
+pinned).
 
 ## sessions
 
-- **start** holds the process's lease as every driver does, takes the image's lock, makes the session dir under the
-  pats cache (`MkTemp`: `upper/`, `work/`, `egress/`), and with `egress` starts the proxy (below).
-- **exec** runs one `bwrap` per call, over the same rootfs and upper dir, so what one exec writes the next sees:
-  - namespaces: user, mount, pid, ipc, uts, and net unless the sandbox is open; `--die-with-parent`, `--new-session`.
-  - the filesystem: `--overlay-src <rootfs> --overlay upper work /`, a fresh `/proc`, bwrap's minimal `/dev`, no
-    `/sys`; the workdir bound read-write at `/workspace`, each of the spec's mounts bound as asked, and the
-    session's pushed files (below).
-  - who: `Root` runs as uid 0 with the namespace's capabilities (`--uid 0 --gid 0 --cap-add ALL`); otherwise the
-    agent runs as the host uid and gid, as under docker, with none.
-  - the env: `--clearenv`, then the image config's `Env` (kept with the rootfs at unpack, so a `PATH` an image sets
-    holds, as under docker) with pats's env over it goes in on stdin, and a shell reads it before the command runs
-    (`envScript`, `envArgv`), as for a docker exec: a value never sits in bwrap's argv, which any local process can
-    read.
-  - for `prepare`, apt is told to stay root (`APT_CONFIG` names a pushed file setting `APT::Sandbox::User "root"`):
-    apt's fetchers drop to `_apt`, a uid the namespace does not have, and fail otherwise.
-  - one exec at a time per session: two overlays may not share an upper dir. the session serialises its execs; pats
-    runs them one after another today.
-  - cancel: bwrap is killed. it is pid 1 of the sandbox's pid namespace, so everything inside ends with it, and
-    `--die-with-parent` ends it if pats dies. a context cancelled before bwrap started is `ErrLaunch`; one that killed
-    it returns the killed result (exit -1, no error), and a bwrap that exited clean all the same reports the cancel,
-    as the other drivers do.
-- **push** is a root exec that binds the host path read-only at a staging path and copies it to its path inside
-  (`cp -a`), so what lands is an ordinary file of the overlay: `prepare` removes its material afterwards
-  (`rm -rf /pats-prepare`), which a bind would refuse. **pull** of a path under a bind copies from the bind's host
-  side, and of any other path is an error (the container, host and lxd sessions pull any path). **handover** and
-  **sync** are no-ops: ownership already follows the one uid, and every writable path is bound.
-- **close** kills a running exec, stops the proxy, releases the image's lock, and removes the session dir, making it
-  writable first: the kernel leaves overlay's `work/work` mode 000. safe to call twice.
+- **start** acquires the process lease, takes shared locks on the rootfs and any harness trees, creates `upper/`,
+  `work/` and `egress/` under a cache temp dir, and starts the egress proxy when a policy is configured.
+- **exec** runs one `bwrap` process per call over the same lower dir(s) and `upper`/`work` dirs so later execs see
+  earlier writes. execs on a session are serialised because overlayfs forbids concurrent mounts sharing an upper dir.
+  - namespaces: user, mount, pid, ipc, uts, plus net unless open; `--die-with-parent` and `--new-session`.
+  - filesystem: `--overlay-src <rootfs>` (plus any harness trees) `--overlay upper work /`, fresh `/proc`, minimal
+    `/dev`, no `/sys`; workdir bound read-write at `/workspace`, spec mounts bound as requested, mount masks applied
+    with `--tmpfs`.
+  - identity: `Root` runs with `--uid 0 --gid 0 --cap-add ALL`; the agent runs as host uid and gid with no
+    capabilities.
+  - env: `--clearenv`, then image `Env` overlaid with pats's env is fed on stdin via `envScript` / `envArgv` so
+    secrets never appear in bwrap's argv.
+  - `prepare` sets `APT_CONFIG` to a pushed file with `APT::Sandbox::User "root"` because `_apt` does not exist in
+    the single-uid namespace.
+  - cancel: killing bwrap (pid 1 of the pid namespace) ends every process inside. pre-start cancel returns
+    `ErrLaunch`; a bwrap that finished as the context ended keeps its result; a killed bwrap returns exit -1 with no
+    error, unless it exited 0 despite being signalled, in which case it returns exit -1 with `ctx.Err()`.
+- **push** runs a root exec that binds the host source read-only at a staging path and copies it into the overlay
+  with `cp -a`, so `prepare` can remove its material afterwards.
+- **pull** copies from the host side of a matching bind mount; paths outside binds return an error.
+- **handover** and **sync** are no-ops (single uid, writable paths are host binds).
+- **close** kills any active exec, stops the proxy, releases locks, makes the session dir writable (the kernel leaves
+  overlay `work/work` mode 000) and removes it. safe to call twice.
 
 ## egress
 
-- **a policy** (`egress` as a mapping): the sandbox has its own net namespace, loopback only, no route and no
-  resolver. pats starts `pats egress run` on the host as a child process, listening on a unix socket in the session's
-  `egress/` dir (a new `--listen unix:<path>` form), and waits for its `listening` line, as the host driver does. the
-  dir is bound into the sandbox at `/run/pats-egress`, and each exec's command runs under `pats egress forward`,
-  which listens on `127.0.0.1:8080` inside, relays each connection to the socket, runs the command as its child and
-  exits with its status. the agent gets the usual contract: `HTTP(S)_PROXY` at `127.0.0.1:8080`, the trust bundle at
-  `/sbx-ca/bundle.pem`, the trust env, the policy merged with the harness's hosts.
-- **the forwarder's binary** is a static linux pats, bound read-only into the sandbox: the running pats when it is
-  one (no ELF interpreter), else the published proxy image's for this version, which `pats init` fetches as lxd
-  fetches its proxy binary (`proxyBinary`) and keeps in the store, `<cache>/bwrap/pats-<version>-<arch>`. a run
-  never fetches it: a missing one is a start error saying to run `pats init`, so an offline run after init works. an
-  image need not carry anything of pats's.
-- **fail-closed** by construction: the namespace has no interface but loopback. the self-test still runs, the same
-  probe as under every driver.
-- the agent can end the forwarder (it is in the agent's pid namespace and runs as the agent's uid); that only loses
-  its egress.
-- **`egress: none`**: the net namespace and nothing in it.
-- **open** (no `egress`): the host's network namespace, with the host's `/etc/resolv.conf` copied over the image's.
-  that includes the host's loopback: a service on the host's `127.0.0.1` is reachable from an open sandbox, as it is
-  not from a container on a bridge. a limit the docs state; a policy closes it.
-- **chained egress** (`chained-egress.md`) works unchanged: the proxy runs on the host, so even a loopback upstream
-  is reachable, and an open sandbox shares the host's network and gets the machine's proxy env.
+- **policy (`egress:` mapping).** the sandbox runs in an isolated net namespace (loopback only, no route, no
+  resolver). pats starts `pats egress run --listen unix:<session>/egress/proxy.sock` as a host child and waits for
+  its `listening` line. `egress/` is bound into the sandbox at `/run/pats-egress`, and each exec wraps its command
+  under `pats egress forward` (the static linux `pats` binary bound read-only: self if static, else
+  `<cache>/bwrap/pats-<version>-<arch>`). the forwarder listens on `127.0.0.1:8080`, relays connections to the unix
+  socket, runs the command as its child and exits with its status. the agent receives `HTTP(S)_PROXY=http://127.0.0.1:8080`,
+  `/sbx-ca/bundle.pem`, the trust env and the policy merged with harness hosts. a missing forwarder binary fails
+  start with an instruction to run `pats init` (runs never fetch). the agent can kill the forwarder (same pid
+  namespace and uid), which only cuts off its own egress. fail-closed by construction; self-test still runs
+  `probeCanary` (with proxy env cleared) and `probeReach` to `127.0.0.1:8080`.
+- **`egress: none`.** isolated net namespace with nothing in it.
+- **open (no `egress`).** shares the host network namespace and copies the host's `/etc/resolv.conf` into
+  `upper/etc/resolv.conf`. services on the host's `127.0.0.1` are reachable unless a policy is set. behind a machine
+  proxy (`chained-egress.md`), open sandboxes also receive the upstream proxy env and trust bundle and run
+  reachability/online self-tests.
+- **chained egress** (`chained-egress.md`). works unchanged, including loopback upstreams, because the proxy runs on
+  the host.
 
-## records and the cli
+## records and clean
 
-- `metadata.json` records `driver: bwrap` (`host-driver.md` adds `driver` on every pair), and `egress.enforced:
-  true`.
-- `pats init` fetches and unpacks, printing progress per layer, and writes the pin. `pats clean` sweeps session dirs
-  (with their leases, as for every temp dir, making them writable before removing them) and `.new` rootfs dirs left
-  by a crash; init removes rootfs no pin names, unless in use.
-
-## later
-
-- **provision and base**: `provision` run as root over the base's rootfs, its upper dir kept as a layer, sessions
-  stacking it as a second lower. `build:` dockerfiles stay docker's.
-- **limits**: cpu and memory through `systemd-run --user --scope` where a user manager delegates the controllers.
-- **more than one uid**: `newuidmap` and a subuid range, so `chown` and system users work. needs the setuid helper
-  and a range per user.
-- **private registries**: credentials for the registry client.
-
-## not doing
-
-- containers, vms or a docker daemon inside a bwrap sandbox: the lxd driver or the host driver.
-- macos: no user namespaces.
-- `build:` dockerfiles.
-
-## tests
-
-- argv, on a fake runner: root and agent execs; open, `none` and policy; no env value in argv; the forwarder wrapping
-  the command under a policy.
-- unpack, on crafted layers: whiteouts and opaque dirs, hardlinks, a symlink pointing out of the rootfs and a file
-  written through it refused, a file written past a link that stays inside landing there, `../` entries refused,
-  device nodes skipped, setuid dropped, a crash mid-unpack leaving only `.new`.
-- store: two pulls of one digest converge; removing an image a session holds is refused; a crashed holder releases.
-- sessions, on linux ci with bwrap: what `prepare` writes as root the agent reads; a background child dies with its
-  exec; ctrl-c kills the exec; close removes the session dir; the self-test passes under a policy and a direct dial
-  fails; a request through the forwarder reaches the proxy and leaves an audit line.
-- preflight: a missing bwrap and an older one are start errors naming the version needed.
+- `metadata.json` records `driver: "bwrap"` and `egress.enforced: true`.
+- `pats clean` removes dead session dirs (making them writable first) and crashed `.new`/`.dl` unpack dirs. `pats
+  init` prunes unpinned rootfs entries that are not in use; `pats clean --all` purges unused harness trees.

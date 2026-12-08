@@ -20,10 +20,10 @@ import (
 func Parse(data []byte) (*Config, error) { return ParseIn(".", data) }
 
 // ParseIn decodes a pats.yaml body into a Config: every vector's items merged
-// with its defaults and checked for templating, `dir` vectors read from under root.
-// structural problems (unknown keys, bad shapes, unknown template variables)
-// are errors here, each with its line; semantic ones are Validate's. its
-// harnesses are the defaults: Load is what reads the machine's file.
+// with its defaults and checked for disallowed placeholders, with `dir` vectors
+// read under root. structural problems (unknown keys, bad shapes, ${...}
+// placeholders) are errors here, each with its line; semantic ones are
+// Validate's. harnesses come from the defaults; Load reads the machine file.
 func ParseIn(root string, data []byte) (*Config, error) {
 	return parseIn(root, data, machine.Defaults())
 }
@@ -320,8 +320,9 @@ var slots = map[string][][]string{
 	"scorer": {{"prompt", "prompt-file", "prompt-cmd"}},
 }
 
-// removed are the keys a step's -cmd form had, and what replaced them: every
-// step is one field, a shell script (docs/spec/steps.md).
+// removed maps obsolete *-cmd step keys to their shell-script counterparts so
+// configs using the old names fail at load with a direct migration hint
+// (docs/spec/steps.md).
 var removed = map[string]string{
 	"stage-cmd":     "stage",
 	"prepare-cmd":   "prepare",
@@ -544,8 +545,8 @@ func yamlKeys(t reflect.Type) map[string]bool {
 	return keys
 }
 
-// templateEnv is the step env var carrying what a ${...} pats once expanded
-// in pats.yaml named, on an item of kind; "" when no step gets it.
+// templateEnv returns the step env var corresponding to a disallowed ${...}
+// placeholder for kind, or "" when no step receives it.
 func templateEnv(name, kind string) string {
 	if kind != "task" && kind != "scorer" {
 		return "" // an agent runs no step of its own, a provision none of these
@@ -570,11 +571,11 @@ func templateEnv(name, kind string) string {
 
 var templateVar = regexp.MustCompile(`\$\{(task|agent|scorer|sandbox|vector)\}`)
 
-// checkTemplates refuses a ${task}-style placeholder in any string field of
-// item, nested structs, lists and maps included: pats expands none, and a
-// config written for when it did must fail rather than read a file named
-// prompts/${task}.txt. fields tagged `text:"free"` (a prompt's text, the
-// agent's to read) are left alone; suites hold references, not text.
+// checkTemplates rejects ${task}-style placeholders in any string field of
+// item (including nested structs, slices and maps): pats.yaml is not
+// templated, so a literal placeholder fails at load instead of being read as
+// a path like prompts/${task}.txt. fields tagged `text:"free"` (prompt text)
+// are skipped; suites hold references, not text.
 func checkTemplates(item any, kind string) error {
 	if kind == "suite" {
 		return nil

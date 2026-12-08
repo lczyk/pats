@@ -310,8 +310,6 @@ func openStepBoxOnce(ctx context.Context, p *stepPlace, mounts []sandbox.Mount, 
 // just now, a writable one by its sentinel, each reachable. an entry a host
 // step removed meanwhile is listed again, up to tries times.
 func (b *stepBox) prepare(ctx context.Context, mounts []sandbox.Mount, sentinels []string, probe string, tries int) error {
-	// the tree under lxd is root's copy: git refuses a repo it does not
-	// own, a submodule's included, unless told the box trusts them all.
 	var checks []string
 	for _, m := range mounts {
 		checks = append(checks, "x", m.Container)
@@ -335,6 +333,8 @@ func (b *stepBox) prepare(ctx context.Context, mounts []sandbox.Mount, sentinels
 	for _, s := range sentinels {
 		checks = append(checks, "e", s)
 	}
+	// the tree under lxd is root's copy: git refuses a repo it does not own
+	// (submodules included) unless told the box trusts them all.
 	script := `home=$1; shift
 mkdir -p "$home" && printf '[safe]\n\tdirectory = *\n' > "$home/.gitconfig" || exit 1
 while [ $# -gt 1 ]; do

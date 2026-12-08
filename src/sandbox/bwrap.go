@@ -29,7 +29,6 @@ import (
 // relaying to the proxy on the host over a unix socket. docs/spec/bwrap.md is
 // the design.
 
-// BwrapDriver is the bwrap driver's name.
 const BwrapDriver = "bwrap"
 
 // bwrapMin is the oldest bwrap with --overlay.
@@ -401,7 +400,6 @@ func (d *bwrapDriver) PlaceTrees(ctx context.Context, placed []Placed) ([]string
 	return ids, nil
 }
 
-// MissingTree is the first of ids the store does not hold.
 func (d *bwrapDriver) MissingTree(ids []string) (string, bool) {
 	st, err := d.store()
 	if err != nil {
@@ -888,7 +886,6 @@ func (s *bwrapSession) startProxy(ctx context.Context, eg Egress) error {
 	return nil
 }
 
-// redactURL masks a url's password.
 func redactURL(s string) string {
 	if i := strings.Index(s, "://"); i >= 0 {
 		if j := strings.IndexByte(s[i+3:], '@'); j >= 0 {

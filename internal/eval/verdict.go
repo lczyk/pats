@@ -34,7 +34,6 @@ SCORE: <a number between 0 and 1>
 SCORE: na        (only if this rubric does not apply to what you were given)
 `
 
-// judgementDir is the dir of the judgement of pair agent/task by scorer.
 func judgementDir(runDir, scorer, agent, task string) string {
 	return filepath.Join(runDir, judgeSubdir, scorer, agent, task)
 }
@@ -192,7 +191,6 @@ type verdict struct {
 	Judged        judged   `json:"judged"`
 }
 
-// readVerdict reads a judgement's verdict.json.
 func readVerdict(dir string) (*verdict, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "verdict.json"))
 	if err != nil {

@@ -45,10 +45,6 @@ func (h *treeHost) StampsOver(ctx context.Context, id string, trees, clis []stri
 	return h.fakeHost.Stamps(ctx, id, clis)
 }
 
-// a place that builds no image keeps each cli's tree beside the one it pulls:
-// init builds nothing, pins the pulled image and what was placed, and stamps
-// a session of the two. a run hands the pinned trees to its sandbox, and one
-// that is gone is a pin to make again.
 func TestInitKeepsTreesBesideAnImage(t *testing.T) {
 	dir := t.TempDir()
 	const body = `

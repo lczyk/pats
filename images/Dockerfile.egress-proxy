@@ -4,10 +4,10 @@
 #
 # rootless: distroless nonroot (uid 65532), listens on unprivileged :8080,
 # writes nothing (audit goes to stdout, readiness to stderr), and takes its
-# config -- the mitm CA included -- inline via env. the one file it reads is
+# config -- the mitm ca included -- inline via env. the one file it reads is
 # the trust bundle the run phase mounts read-only when a policy terminates tls.
 #
-# published to ghcr.io/lczyk/pats/egress-proxy on tag push (publish-images
+# published to ghcr.io/lczyk/pats/egress-proxy on tag push (publish_images
 # workflow); local build: make egress-image.
 #
 # the build stage runs on the builder's own platform and cross-compiles for the

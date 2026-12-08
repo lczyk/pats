@@ -9,30 +9,24 @@ action_options:
     max_actions: 1
 ---
 
-# the snap's release pipeline: snap.yml's publish job against publish_images.yml
-# on the tag (publish.fizz models publish_images itself).
+# snap release pipeline: snap.yml's publish job vs publish_images.yml on a tag
+# (publish.fizz models publish_images itself).
 #
-# run: make fizz   (written, the default, PASSES)
-#      the others FAIL: timeout -k 10 300 fizz --preinit-hook 'DESIGN = "nowait"' snap_publish.fizz
-#      (gate, tagedge likewise; oldreruns is --preinit-hook 'OLD_RERUNS = True', and
-#      nofresh fails with it: --preinit-hook 'OLD_RERUNS = True' plus a line DESIGN = "nofresh")
+# run: make fizz   (written, the default, passes)
+#      failing variants:
+#        timeout -k 10 300 fizz --preinit-hook 'DESIGN = "nowait"' snap_publish.fizz
+#        (likewise DESIGN = "gate", DESIGN = "tagedge", OLD_RERUNS = True,
+#         or OLD_RERUNS = True with DESIGN = "nofresh")
 #
-# what it models: commits pushed to main in order, each starting a snap run in
-# the group for pushes to main (one running, one waiting, a newer run
-# replacing a waiting one); a release tag on the release commit, starting a snap run in its
-# own group and a publish_images run, which may fail and be re-run. a snap run
-# builds, then runs one publish job, which releases amd64, then arm64, and may
-# fail at either. publish jobs share one group per channel across runs, so one
-# releases at a time; its freshness check and its releases are one step here,
-# since no other publish to that channel can come between them. a finished run
-# may be re-run by hand (its failed jobs, or all of them), on its own commit and
-# artifact, queueing in its group again. images exist per version, and every
-# snap pins the images of its VERSION (src/sandbox/images.go decides by the
-# version string alone, so a dev build pins v<VERSION> too). commits: 1 is the
-# last release's (VERSION 1, its images published), 2 a later change (VERSION
-# 1), 3 the release commit (VERSION 2). a wait for images is modelled as:
-# released once they exist, the job failing if they are still missing (its
-# timeout).
+# scope: commits pushed to main in order (1: prior release VERSION 1, images
+# published; 2: change at VERSION 1; 3: release commit VERSION 2), each starting
+# a snap run in main's concurrency group (one running, one pending, newer
+# replaces pending). tagging commit 3 starts a tag snap run and publish_images
+# (which may fail and be re-run). every snap pins the images of its VERSION
+# (src/sandbox/images.go). a snap run builds, then its publish job releases
+# amd64 then arm64 (failing at either stops the job). channel publishes are
+# serialised, so freshness check and release are one step. image waits either
+# proceed once images exist or time out (fail).
 #
 # requirements:
 # R1: THE PIPELINE SHALL release to beta only a snap whose version's images
@@ -44,48 +38,26 @@ action_options:
 # R4: WHEN no run is pending or running, publish_images is not running and no
 #     job is left failed, both arches SHALL hold the same snap on edge, and on
 #     beta, and edge SHALL hold the tip of main.
-# R5: the release SHALL be able to reach beta, and the release commit edge, on
-#     both arches.
+# R5: THE PIPELINE SHALL be able to release the tag to beta, and the release
+#     commit to edge, on both arches.
 #
-# designs:
-# written  -- the workflow as written: every publish waits for its VERSION's
-#             images, and releases only while its commit is the tip of main (a
-#             tag: while no newer release tag is on a descendant). passes.
-# nowait   -- an edge publish does not wait. fails R2: the release commit
-#             reaches main before its tag, and edge pins images not yet built.
-# gate     -- an edge publish whose images are missing skips edge. fails R4:
-#             the release commit's run skips, and edge stays behind the tip
-#             with nothing failed.
-# tagedge  -- as gate, and the tag's snap goes to edge too. fails R4 as gate
-#             does. without the freshness check it also failed R3 (a slower
-#             main run of an older commit landing after it); the check keeps
-#             an older commit off edge.
-# nofresh  -- written without the freshness check. passes alone; fails R3 once
-#             an older run may be re-run (OLD_RERUNS): it releases its older
-#             snap.
-# oldreruns-- written, but any finished run may be re-run, not only the latest
-#             (set OLD_RERUNS). fails R4: queued, the old run replaces the tip's
-#             waiting run and then, not the tip, releases nothing, so edge stays
-#             behind until the next push. never backwards (R3 holds). hence the
-#             rule: re-run only the latest run.
+# flags:
+#   DESIGN:
+#     written (default, workflow): wait for VERSION's images and release only
+#       if still at tip of main (or no newer release tag). passes.
+#     nowait: edge publish does not wait for images. fails R2.
+#     gate: edge publish skips when images are missing. fails R4.
+#     tagedge: like gate, with the tag also releasing to edge. fails R4.
+#     nofresh: written without the freshness check. fails R3 with OLD_RERUNS.
+#   OLD_RERUNS (False): allow re-running any finished run, not just the latest.
+#     fails R4 because a re-run can replace the tip's waiting run and then skip
+#     releasing (operational rule: re-run only the latest run).
 #
-# decisions: one wait, on the registry, for both channels. the freshness check
-# keeps an old run from moving a channel back; it cannot release the tip in an
-# old run's place, so re-run only the latest run. one job releasing both
-# arches leaves them split only when it fails between the two (a failed job, so
-# R4 does not claim agreement until it is re-run).
-#
-# not modelled: a push touching only markdown starts no run (paths-ignore);
-# the freshness check compares against the newest commit that does.
-#
-# accepted, not modelled: github queueing a group's runs out of push order, so
-# an older commit's run replaces the tip's waiting one: the older one releases
-# nothing (not the tip), and edge stays a push behind until the next push or a
-# re-run of the tip's run. also not modelled: store review holds and failures
-# after the upload, a tag that is not v$VERSION (the job refuses it), the
-# aliases job and :latest, registry eventual consistency, a tag pushed before
-# its commit reaches main, more than one release in flight (the freshness check
-# and the channel group cover it as for main).
+# not modelled: paths-ignore for markdown-only pushes, github queueing runs out
+# of push order (edge stays behind until the next push or re-run of tip), store
+# review holds or post-upload failures, mismatched tags, :latest aliases,
+# registry eventual consistency, tags pushed before main, multiple concurrent
+# releases.
 
 ARCHES = ["amd", "arm"]
 VERSION_OF = {1: 1, 2: 1, 3: 2}

@@ -346,12 +346,11 @@ func (s *lxdSession) Pull(ctx context.Context, path, hostDir string) error {
 	return nil
 }
 
-// readTar extracts a tar stream into dir as the current user. the stream is
-// the word of the tar inside an instance, not pats's own: a name or a hard
-// link that leaves dir is refused, and every entry is written through dir's
-// root, so nothing lands past a symlink that leaves dir (dir itself may be
-// reached through one). symlinks are made last, so only another symlink can
-// meet one the stream made.
+// readTar extracts a tar stream from an untrusted instance into dir as the
+// current user. names and hard links escaping dir are refused, and writes
+// go through os.OpenRoot so nothing lands past a symlink leaving dir (dir
+// itself may be reached through one). symlinks are created last so regular
+// entries cannot traverse a symlink created earlier in the stream.
 func readTar(r io.Reader, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

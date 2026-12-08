@@ -19,9 +19,6 @@ import (
 	"github.com/lczyk/pats/src/sandbox"
 )
 
-// a host sandbox's run: warned about before the first pair, the machine's
-// harness versions recorded, the pair marked unboxed with advisory egress,
-// and the report saying so.
 func TestRunHostRecords(t *testing.T) {
 	fake := &fakeSandbox{}
 	old := newSandbox
@@ -69,7 +66,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: tvx}}}
 	assert.That(t, !strings.Contains(rep.String(), "judge"), "no judges here: %s", rep.String())
 }
 
-// under host the agent is told its dirs as they are on this machine.
 func TestHostHarnessPaths(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
@@ -93,9 +89,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: tvx}}}
 	assert.Equal(t, env["PATS_AGENT_HOME"], h.homeDir)
 }
 
-// a real host run, its harness a stand-in on PATH: the deadline kills the
-// agent and its children, the pair is a timeout and collect still runs; a
-// missing cli fails preflight with its name.
 func TestHostRunLifecycle(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
@@ -132,8 +125,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: tvx}}}
 	assert.Error(t, err, "its harness cli opencode is not on this machine's PATH")
 }
 
-// ctrl-c during a real host run ends the agent and its child, records the
-// pair interrupted, and runs no collect.
 func TestHostRunInterrupted(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)

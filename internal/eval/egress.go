@@ -68,8 +68,8 @@ func EffectivePolicy(cfg *config.Config, sandboxID, taskID, agentID string) (pro
 	return egressFor(*sb, te, hd, "", false).Policy, nil
 }
 
-// KeyBindings are where a key proxy spends agentID's keys, one line each:
-// the env name and its entries, never a value. "" agent is none.
+// KeyBindings describes where a key proxy spends agentID's auth keys (env names
+// and bound endpoints, never values). an empty agentID returns nil.
 func KeyBindings(cfg *config.Config, agentID string) []string {
 	var out []string
 	for _, a := range cfg.Agents {
@@ -93,12 +93,10 @@ func KeyBindings(cfg *config.Config, agentID string) []string {
 	return out
 }
 
-// CheckURL prints the verdict a policy gives target -- a url, or a bare host
-// taken as https -- and the entry that decided it. merged says whether the
-// harness hosts are in the policy (an agent was named).
-//
-// behind the machine's proxy (chain non-nil) the verdict also says whether
-// the url would go through it or direct (NO_PROXY).
+// CheckURL prints pol's verdict for target (a url or bare host, defaulting to
+// https) and the deciding rule. merged indicates whether harness hosts are
+// included; when chain is non-nil, the output notes whether the request goes
+// through the upstream proxy or direct (NO_PROXY).
 func CheckURL(pol proxy.Policy, target, method string, header http.Header, merged bool, chain *proxy.Chain, out io.Writer) (bool, error) {
 	r, err := pol.Rule()
 	if err != nil {
@@ -148,9 +146,8 @@ func CheckURL(pol proxy.Policy, target, method string, header http.Header, merge
 			v, left = r.DecideTrace(q)
 		}
 	}
-	// an entry that matched and left the request alone is named before the
-	// verdict: without it the policy shows an entry that matches and a
-	// verdict that disagrees.
+	// print entries skipped via except before the verdict so an apparently
+	// matching rule does not look contradictory.
 	for _, l := range left {
 		did := "withheld"
 		if l.Deny {
@@ -276,12 +273,11 @@ func readEvents(path string) ([]proxy.Event, error) {
 	return out, nil
 }
 
-// SuggestEgress folds every egress.log of a run into an allow block: the hosts
-// the agents reached, or tried to and nobody had anticipated (a default
-// refusal). each pair's own harness hosts are left out (pats merges them per
-// agent), and so are hosts the policy names in a deny. request lines are grouped by user
-// agent; tunnels show neither user agent nor method, so they are listed on
-// their own.
+// SuggestEgress folds every egress.log in a run into a suggested allow block
+// covering reached hosts and default-denied hosts. each pair's harness hosts
+// (auto-merged by pats) and explicitly denied hosts are omitted. requests are
+// grouped by user agent; tunnels hide both user agent and method, so they are
+// listed separately.
 func SuggestEgress(configDir, runArg string, out io.Writer) error {
 	runDir, err := resolveRunDir(filepath.Join(configDir, runsSubdir), runArg)
 	if err != nil {
@@ -343,8 +339,7 @@ func SuggestEgress(configDir, runArg string, out io.Writer) error {
 	fmt.Fprintf(out, "# from %s -- review before use: everything here was reached, not vetted.\n", relToCwd(runDir))
 	fmt.Fprintln(out, "egress:")
 	fmt.Fprintln(out, "  allow:")
-	// the entries as yaml writes a list of strings: a host is not always a
-	// plain scalar, and the quoting is the encoder's to know.
+	// encode via yaml.Marshal so hosts requiring quoting are escaped safely.
 	entries := func(hosts []string) {
 		if len(hosts) == 0 {
 			return
@@ -364,8 +359,8 @@ func SuggestEgress(configDir, runArg string, out io.Writer) error {
 	}
 	sort.Strings(uas)
 	for _, ua := range uas {
-		// a comment is one line: a line break of any kind in a user agent,
-		// which the agent chose, would end it.
+		// strip control chars and unicode line breaks so an agent-supplied
+		// user agent cannot break out of the yaml comment line.
 		fmt.Fprintf(out, "    # %s\n", strings.Map(func(r rune) rune {
 			if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || r == '\u0085' {
 				return ' '
@@ -387,9 +382,9 @@ func SuggestEgress(configDir, runArg string, out io.Writer) error {
 	return nil
 }
 
-// harnessRule matches the hosts a pair's harness had, for leaving them out of
-// a suggestion: the ones its recorded policy lists, which are that run's and
-// not today's. a pair with no recorded policy has none left out.
+// harnessRule builds a rule matching the harness hosts recorded in pairDir's
+// metadata.json (reflecting that run's config, not the current one). returns an
+// empty rule when metadata.json is absent.
 func harnessRule(pairDir string) (proxy.Rule, error) {
 	var pm pairMeta
 	p := filepath.Join(pairDir, "metadata.json")

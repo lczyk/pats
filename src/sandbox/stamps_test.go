@@ -200,7 +200,6 @@ func TestLXDStampsOfAForeignImageOnServer(t *testing.T) {
 	assert.Len(t, f.insts, 0)
 }
 
-// allCLIs are the clis the stamp tests ask about.
 var allCLIs = []string{"claude", "codex", "copilot", "opencode"}
 
 // an lxd build places each cli after its own step: the tree is pushed to the

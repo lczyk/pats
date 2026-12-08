@@ -7,14 +7,13 @@ options:
 # publish_images (.github/workflows/publish_images.yml): concurrent workflow runs
 # racing on the registry's rolling tags.
 #
-# run: make fizz    (converge, the default, PASSES; snapshot and selfres FAIL R2)
+# run: make fizz    (converge, the default, passes; snapshot and selfres fail R2)
 #      or: timeout -k 10 120 fizz --preinit-hook 'DESIGN = "converge"' publish.fizz
 #
-# what it models: each pushed git tag starts one workflow run. a run's jobs are
-# separate actions, so the scheduler may interleave any two runs' jobs in any
-# order. registry tags are last-write-wins. versions are small ints: 1 and 2 are
-# stable (2 newer), 3 is a pre-release (sorts above both, never stable). the
-# docker build itself is one step; nothing about image content is modelled.
+# scope: each pushed git tag starts one workflow run whose jobs may interleave in
+# any order. registry tags are last-write-wins. versions 1 and 2 are stable
+# (2 newer); 3 is a pre-release. docker builds are single steps; image content is
+# not modelled.
 #
 # requirements:
 # R1: THE PIPELINE SHALL point :latest only at a stable version.
@@ -23,32 +22,23 @@ options:
 # R3: WHEN every run has finished, proxy :latest and sandbox :latest SHALL agree.
 # R4: THE PIPELINE SHALL point :latest only at a version whose image is published.
 #
-# designs:
-# snapshot -- a run decides "am i the newest stable" from a snapshot of git tags
-#             taken when it starts; proxy and sandbox-tags each push the version
-#             tag and, if so, the alias in the same command. fails R2: two
-#             stable releases pushed close together can end with :latest on
-#             the older one, and proxy and sandbox disagreeing.
-# selfres  -- as snapshot, but the proxy job resolves from its own checkout.
-#             same failure, no new one.
-# converge -- the workflow as written. version tags only from the build jobs; a
-#             final `aliases` job (concurrency group, no cancel-in-progress:
-#             serialised) re-reads git tags and the registry when it starts and
-#             points both :latest at the newest stable version published for
-#             both images. a waiting aliases job may be cancelled by a newer one
-#             queueing behind it.
+# flags:
+#   DESIGN:
+#     converge (default, workflow): build jobs push version tags only; a
+#       serialised `aliases` job re-reads git tags and the registry and updates
+#       both :latest tags. a waiting aliases job may be cancelled by a newer one.
+#     snapshot: decides newest stable from git tags at run start and pushes
+#       aliases from the build jobs. fails R2 under concurrent stable releases.
+#     selfres: like snapshot, with the proxy job resolving from its own checkout.
+#       also fails R2.
+#   READ_ERRORS (True): `imagetools inspect` in `aliases` may fail transiently.
+#   ERRORS_FAIL (True, workflow): fail the aliases job on read errors (R2/R3
+#     require no failed aliases jobs). False treats errors as missing tags and
+#     fails R2 by reverting :latest to an older release.
 #
-# READ_ERRORS: an aliases job's `imagetools inspect` may fail for a reason
-# other than a missing tag (network, auth, a 5xx). the job fails on such an
-# error (ERRORS_FAIL, the workflow): a failed job is visible and is re-run, and
-# R2/R3 are claimed only when no aliases job failed. passes. ERRORS_FAIL =
-# False reads any failure as "not published" and moves on to an older version,
-# so it can succeed having pointed :latest back at an older release (R2), with
-# no job failed. not modelled: a failure between the job's two alias writes
-# (proxy, then sandbox); the job fails and its re-run writes both.
-#
-# not modelled: a build failing midway, the queue order beyond one running and
-# one waiting, registry eventual consistency, workflow_dispatch runs.
+# not modelled: mid-build failure, failure between the two alias writes (re-run
+# writes both), queue order beyond one running and one waiting, registry eventual
+# consistency, workflow_dispatch runs.
 
 VERSIONS = [1, 2, 3]
 STABLE = [1, 2]
@@ -164,8 +154,7 @@ def run_finished(r, design):
     return done
 
 def quiescent(pushed, runs, design, versions):
-    # every run started has finished, however many tags were pushed: a
-    # one- or two-release history is checked too (sweep revision).
+    # every run started has finished, however many tags were pushed.
     for v in runs:
         if not run_finished(runs[v], design):
             return False

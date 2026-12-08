@@ -18,7 +18,6 @@ import (
 // when its daemon answers. an engine release that rewords one fails here,
 // not in a run. the lxd counterpart is lxd_contract_test.go.
 
-// engineEnv is an engine a scenario runs against.
 type engineEnv struct {
 	r      runner
 	driver string

@@ -44,9 +44,6 @@ txx: {kind: task, items: {txx: {prompt: p, egress: {
 sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 `
 
-// a mapping entry goes from pats.yaml to the pair's policy as written, a
-// task's unioned over the sandbox's: one written the same way is dropped,
-// and one with another exception is an entry of its own.
 func TestEffectivePolicyExcept(t *testing.T) {
 	c, err := config.Parse([]byte(exceptCfg))
 	require.NoError(t, err)
@@ -104,8 +101,6 @@ func TestEffectivePolicyExcept(t *testing.T) {
 	assert.Equal(t, out, "allow rule=a.test/pub/**  (mitm; default: deny)\n")
 }
 
-// mergeEntries drops an extra written as one already there, in the base or
-// earlier among the extras, and never writes to the base.
 func TestMergeEntries(t *testing.T) {
 	base := proxy.Lines("a.test", "b.test/x**")
 	x := proxy.RawEntry{Match: "b.test/x**", Except: []string{"/x/ok"}}
@@ -233,8 +228,7 @@ func writeRun(t *testing.T, audit string) string {
 	return dir
 }
 
-// a suggestion is pasted into a config: whatever a host is spelt as, the
-// block reads back as yaml, to the hosts that were reached.
+// suggested yaml must round-trip cleanly for adversarial hosts and user agents.
 func TestSuggestEgressReadsBack(t *testing.T) {
 	hosts := []string{"plain.test", "port.test:8443", "12:30:45", "true", "null", "~", "1e3", "0x1f", "- dash", "a: b", "#hash",
 		"*.star", "[::1]:22", "q'uote", `d"quote`, "%percent", "@at", "back`tick", "{brace}", "", " lead", "trail ", "tab\there", "new\nline", "\u00e9t\u00e9.test"}
@@ -318,8 +312,6 @@ func TestSuggestEgress(t *testing.T) {
 	assert.Error(t, SuggestEgress(empty, "", &out), "no egress.log")
 }
 
-// leftovers go: a dead run's temp dirs past the age cutoff, and nothing
-// younger.
 func TestCleanTempDirs(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)

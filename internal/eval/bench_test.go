@@ -19,10 +19,8 @@ import (
 	"github.com/lczyk/pats/src/sandbox/proxy"
 )
 
-// claudeStream is a claude stream-json stdout as the claude harness's flags
-// make it (partial messages on), of about n lines: an init line, then turns
-// of a streamed text block, a streamed tool call and the tool's result, and
-// the closing result line. it returns the stream and its tool calls.
+// claudeStream generates a synthetic claude stream-json stdout of about n
+// lines (with partial messages) and returns the stream and tool-call count.
 func claudeStream(n int) (stream []byte, tools int) {
 	const tail = `,"session_id":"3f6c2a1e-8b7d-4c55-9e0a-1d2b3c4d5e6f","parent_tool_use_id":null,"uuid":"0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9"}` + "\n"
 	var b bytes.Buffer
@@ -76,9 +74,8 @@ func claudeStream(n int) (stream []byte, tools int) {
 	return b.Bytes(), tools
 }
 
-// what the stdout tap costs a pair: a claude stream written through it in the
-// 4 KiB chunks a pipe hands over, parsed for tool calls and only split in
-// lines (a harness with no parser).
+// BenchmarkStatTap measures the stdout tap on a claude stream fed in 4 KiB
+// chunks, both with a harness parser and with line splitting only.
 func BenchmarkStatTap(b *testing.B) {
 	stream, tools := claudeStream(2000)
 	lines := int64(bytes.Count(stream, []byte("\n")))
@@ -89,7 +86,7 @@ func BenchmarkStatTap(b *testing.B) {
 			var gotLines, gotTools int64
 			for b.Loop() {
 				var s pairStat
-				scan := statScanner(entry) // one pass of the script a pair
+				scan := statScanner(entry) // compiled once per pair
 				tap := &statTap{stat: &s, scan: scan}
 				for rest := stream; len(rest) > 0; {
 					n := min(len(rest), 4096)
@@ -105,13 +102,11 @@ func BenchmarkStatTap(b *testing.B) {
 	}
 }
 
-// one repaint of the live region, as the ticker makes eight times a second
-// under the progress mutex: the spinners step, then the frame is built and
-// written.
+// BenchmarkProgressRedraw measures one live-region repaint under the progress mutex.
 func BenchmarkProgressRedraw(b *testing.B) {
 	for _, pairs := range []int{8, 64} {
 		b.Run(fmt.Sprintf("pairs=%d", pairs), func(b *testing.B) {
-			// built by hand: newProgress starts the ticker, which would repaint too.
+			// built directly because newProgress starts a background ticker.
 			p := &progress{out: io.Discard, total: 4 * pairs, done: pairs, began: time.Now()}
 			for i := range pairs {
 				st := &pairStat{out: int64(1200 + 37*i), tools: int64(11 + i), net: int64(3 * i), netSeen: 1}
@@ -136,9 +131,8 @@ func BenchmarkProgressRedraw(b *testing.B) {
 	}
 }
 
-// egressLog is an audit log of n events as the proxy writes them: tunnels
-// opened and closed, inspected requests, and now and then a refusal of each
-// kind. it returns the log and the open and req lines in it.
+// egressLog generates a synthetic proxy audit log of n events and returns it
+// along with the open/req count.
 func egressLog(n int) (log []byte, requests int) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
@@ -177,8 +171,7 @@ func egressLog(n int) (log []byte, requests int) {
 	return b.Bytes(), requests
 }
 
-// what folding a pair's audit log costs when the pair ends, as the log
-// grows: the file is read whole, once.
+// BenchmarkEgressAudit measures folding a pair's egress audit log across sizes.
 func BenchmarkEgressAudit(b *testing.B) {
 	for _, events := range []int{100, 10_000, 100_000} {
 		b.Run(fmt.Sprintf("events=%d", events), func(b *testing.B) {
@@ -260,15 +253,14 @@ func reportTree(b *testing.B, configDir string, runs, agents, tasks int) {
 	}
 }
 
-// `pats report` over a big matrix: one run of 20 agents x 50 tasks (its
-// scores, every pair's metadata.json, every judgement's verdict and sample),
-// and the latest 5 such runs together. text is the pivot, json the document.
+// BenchmarkReport times pats report (text pivot and json) over 1 and 5 runs
+// of 20 agents x 50 tasks.
 func BenchmarkReport(b *testing.B) {
 	const runs, agents, tasks = 5, 20, 50
 	configDir := b.TempDir()
 	reportTree(b, configDir, runs, agents, tasks)
 
-	// the tree reads whole and clean before anything is timed.
+	// sanity-check the generated tree before timing.
 	var out, warn bytes.Buffer
 	require.NoError(b, Report(configDir, "", 0, true, &out, &warn))
 	var doc reportDoc

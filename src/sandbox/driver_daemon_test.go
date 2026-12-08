@@ -141,7 +141,6 @@ func TestContainerCleanOnDaemon(t *testing.T) {
 	}
 }
 
-// labelled is every container and network carrying run token's label.
 func labelled(t *testing.T, driver, token string) string {
 	t.Helper()
 	ctrs, err := exec.Command(driver, "ps", "-a", "-q", "--filter", "label=pats.run="+token).Output()

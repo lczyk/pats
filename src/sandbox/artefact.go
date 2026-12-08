@@ -27,8 +27,7 @@ type Artefact struct {
 	Bin     string // the executable inside the file, a gzipped tar; "" when the file is the executable
 }
 
-// maxArtefact is the largest artefact pats takes, in bytes: 2 GiB. a var for
-// the test of the limit.
+// maxArtefact caps download size; kept as a var so tests can lower it.
 var maxArtefact int64 = 2 << 30
 
 // HarnessTreeDir is where a cli's files sit in an image, and HarnessBinDir
@@ -112,7 +111,6 @@ func PinArtefact(ctx context.Context, a Artefact, client *http.Client) (string, 
 	return got, os.Rename(tmp, filepath.Join(dir, got))
 }
 
-// what names an artefact in an error.
 func (a Artefact) what() string {
 	return fmt.Sprintf("%s %s for %s (%s)", a.CLI, a.Version, a.Arch, a.URL)
 }
@@ -157,7 +155,6 @@ func download(ctx context.Context, a Artefact, client *http.Client, dir string) 
 	return f.Name(), hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// hashFile is the sha256 of a file's bytes.
 func hashFile(p string) (string, error) {
 	f, err := os.Open(p)
 	if err != nil {

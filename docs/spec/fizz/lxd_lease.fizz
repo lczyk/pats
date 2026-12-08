@@ -11,14 +11,12 @@ action_options:
     max_actions: 1
 deadlock_detection: true
 ---
-# pats clean vs a live run's lease, with clocks that disagree.
+# pats clean vs a live run's lease under clock skew.
 #
-# models: src/sandbox/lxd.go setupServer / renew (the run's marker acl and its
-# user.pats.lease), src/sandbox/lxd_clean.go Runs (the lease read) and
-# src/sandbox/clean.go clean (judge). one run, one cleaner. time is real time
-# in ticks of 30s; each machine stamps with its own clock, the cleaner's COFF
-# ticks ahead. the lxc call that renews may fail
-# (its error is ignored) or land late. a model, not the code.
+# models: src/sandbox/lxd.go setupServer / renew (the run's marker acl and
+# user.pats.lease), src/sandbox/lxd_clean.go Runs, and src/sandbox/clean.go
+# clean. one run and one cleaner; time is in 30s ticks, with the cleaner's
+# clock COFF ticks ahead of the run's. renewals may fail (ignored) or land late.
 #
 # run: timeout -k 10 300 fizz lxd_lease.fizz
 #
@@ -29,25 +27,19 @@ deadlock_detection: true
 # R2: IF a run's process has died, THEN clean SHALL be able to remove it
 #     once its lease looks stale.
 #
-# accepted (2026-11-07): clean reads the lease, a time on the run's clock,
-# against its own clock and acts at once, with no wait. so R1 is conditional.
-# the renewal loop wakes every 30s and renews once leaseEvery has passed since
-# its last actual attempt, so a wake that comes late (scheduling) pushes every
-# later renewal back by a wake (WAKE_LATE). with renewals otherwise on time the
-# cleaner may run up to 7m ahead (COFF = 14 passes, 15 fails; 7.5m with
-# WAKE_LATE = False); each renewal that fails outright takes another 2m off
-# that (RENEW_FAILS = True); a renewal landing 60s late takes 30s (LATE = 2).
-# closing the gap means a lease both sides time on their own clocks, and that
-# needs clean to wait out a whole stale window, which it is not to do.
+# assumptions and bounds:
+#   clean compares the lease (stamped on the run's clock) against its own clock
+#   without waiting out a stale window, so R1 holds only within a skew budget.
+#   with on-time renewals the cleaner may run up to 7m ahead (COFF = 14 passes,
+#   15 fails; 7.5m with WAKE_LATE = False). each failed renewal costs 2m
+#   (RENEW_FAILS = True); a renewal landing 60s late costs 30s (LATE = 2).
 #
-# SLOW_RUNS: clean reads every run's marker, lease included, inside its Runs
-# query, which may take time. the code samples now before the query
-# (src/sandbox/clean.go: p.clock.Now(), then d.Runs): passes. NOW_FIRST = False
-# samples it after, and a slow query makes the lease look older by the query's
-# time: with COFF at its limit, one tick of query time fails R1.
-#
-# constants (ticks of 30s): renewal every E (leaseEvery = 2m), stale after S
-# (leaseStale = 10m).
+# constants (30s ticks): E = 4 (leaseEvery = 2m), S = 20 (leaseStale = 10m).
+# flags:
+#   WAKE_LATE (True): a late 30s ticker wake delays subsequent renewals.
+#   SLOW_RUNS (True): Runs takes time between reading the lease and judging it.
+#   NOW_FIRST (True): sample now before Runs (as in src/sandbox/clean.go).
+#     False samples after, so a slow query ages the lease and fails R1 at COFF = 14.
 
 E = 4
 S = 20
@@ -71,7 +63,7 @@ action Init:
     removed = False
     removed_live = False
 
-# time moves only once nothing is due now: the ticker fires on time.
+# time advances only once nothing is due: the ticker fires on time.
 atomic fair action Tick:
     require t < TMAX
     require cstate != "reading" or t < t_read + 2

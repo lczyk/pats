@@ -42,10 +42,8 @@ func dockerOrSkip(t *testing.T) {
 	}
 }
 
-// full run-phase e2e: a harness agent runs in a sandbox, reads the staged
-// prompt, writes a result; the collect script copies it to the output dir;
-// metadata records ok. proves prepare/agent/collect + run-dir layout. the
-// harness's command is overridden with a no-cred stand-in.
+// full run-phase e2e: agent reads the staged prompt and writes a result,
+// collect copies it to the output dir, and metadata records ok.
 func TestRunE2E(t *testing.T) {
 	dockerOrSkip(t)
 	dir := t.TempDir()
@@ -78,7 +76,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	require.NoError(t, err)
 	assert.ContainsString(t, string(stdout), "model=m1")
 
-	// collect copied the agent's result (which echoed the staged prompt).
 	result, err := os.ReadFile(filepath.Join(outDir, "result.txt"))
 	require.NoError(t, err)
 	assert.ContainsString(t, string(result), "do the thing")
@@ -126,7 +123,6 @@ func TestNextRunDirIncrements(t *testing.T) {
 }
 
 func TestNextRunDirCountsAcrossDates(t *testing.T) {
-	// the counter is global, not per-date.
 	base := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(base, "007-20260620-woven-sock"), 0o755))
 	d, err := nextRunDir(base, time.Date(2026, 6, 21, 0, 0, 0, 0, time.UTC))
@@ -136,9 +132,9 @@ func TestNextRunDirCountsAcrossDates(t *testing.T) {
 
 func TestResolveJobs(t *testing.T) {
 	panicN := func() int { panic("autoN must not be called when j >= 0") }
-	assert.Equal(t, resolveJobs(4, panicN), 4) // explicit count passes through, autoN untouched
-	assert.Equal(t, resolveJobs(1, panicN), 1) // serial
-	assert.Equal(t, resolveJobs(0, panicN), 1) // zero-value -> serial, autoN untouched
+	assert.Equal(t, resolveJobs(4, panicN), 4)
+	assert.Equal(t, resolveJobs(1, panicN), 1)
+	assert.Equal(t, resolveJobs(0, panicN), 1) // zero-value defaults to serial
 
 	// auto (<0): autoN() clamped to [1,8].
 	cases := map[string]struct {
@@ -225,9 +221,9 @@ func TestMergeHostsDoesNotAliasCaller(t *testing.T) {
 	first := mergeHosts(shared, []string{"a.example.com"})
 	second := mergeHosts(shared, []string{"b.example.com"})
 
-	assert.Equal(t, first[1], "a.example.com") // clobbered by the second call pre-fix
+	assert.Equal(t, first[1], "a.example.com")
 	assert.Equal(t, second[1], "b.example.com")
-	assert.Equal(t, len(shared), 1) // and the caller's own view is untouched
+	assert.Equal(t, len(shared), 1)
 }
 
 func TestStderrTail(t *testing.T) {
@@ -575,14 +571,12 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	}
 }
 
-// COVER: a deadline whose sandbox reports a plain non-zero exit with no
-// error -- exactly what sandbox.container.Run does today, since it maps any
-// *exec.ExitError (including the 143 from a SIGTERM'd container) to
-// (code, nil). runErr alone can't distinguish that from an agent that just
-// failed; the status has to come from rctx.Err() instead. fails against the
-// old runPair, which only classified a pair as "timeout" when runErr != nil.
+// COVER: a deadline where the sandbox reports a plain non-zero exit with no
+// error (as *exec.ExitError on SIGTERM maps to (143, nil)). runErr alone
+// cannot distinguish that from an agent failure, so status must come from
+// rctx.Err().
 func TestRunPairTimeoutStatus(t *testing.T) {
-	fake := &fakeSandbox{blockUntilDone: true, code: 143} // SIGTERM exit, no error -- the coin-flip case
+	fake := &fakeSandbox{blockUntilDone: true, code: 143} // SIGTERM exit, no error
 	old := newSandbox
 	newSandbox = func(o sandbox.Options, s sandbox.SandboxOptions) (sandbox.Sandbox, error) { return fake, nil }
 	defer func() { newSandbox = old }()
@@ -608,12 +602,8 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	assert.ContainsString(t, string(meta), `"error": "timed out after`)
 }
 
-// COVER: collect must run on a timed-out pair too -- the agent DID run and
-// left files behind, unlike a launch failure. uses a genuine runErr (not the
-// nil-error SIGTERM case above, which the old code already classified as
-// "timeout" by coincidence) so this actually exercises the
-// runErr == nil || timedOut collect condition, and fails against the old
-// runErr == nil gate.
+// COVER: collect must run on a timed-out pair even when runErr != nil,
+// because the agent ran and left files behind (unlike a launch failure).
 func TestRunPairCollectsOnTimeout(t *testing.T) {
 	var sbEnv map[string]string
 	fake := &fakeSandbox{blockUntilDone: true, err: errors.New("some docker hiccup"),
@@ -645,7 +635,7 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	assert.ContainsString(t, string(meta), `"synced": true`) // a timed-out agent still left files
 
 	_, err = os.Stat(filepath.Join(runDir, "axx", "txx", "collected"))
-	assert.NoError(t, err) // collect ran despite runErr != nil, because the pair timed out
+	assert.NoError(t, err)
 
 	// host scripts see the run dir and its basename; the sandbox gets the id only.
 	runEnv, err := os.ReadFile(filepath.Join(runDir, "axx", "txx", "run-env"))
@@ -659,8 +649,7 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 // particular) runs under the same deadline as the agent, so a setup failure can
 // arrive with rctx already expired. that's a launch failure with an empty
 // workdir, not a timed-out agent: the status must name the real cause and
-// collect must not run. fails against a timedOut check that looks only at
-// rctx.Err().
+// collect must not run.
 func TestRunPairLaunchFailureUnderDeadline(t *testing.T) {
 	fake := &fakeSandbox{
 		blockUntilDone: true,
@@ -827,7 +816,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	assert.That(t, !inWorkdir, "prompt staged in the workdir")
 }
 
-// a failing stage still tears down the HOME it was handed.
 func TestRunPairStageFailureCleansHome(t *testing.T) {
 	old := newSandbox
 	newSandbox = func(o sandbox.Options, s sandbox.SandboxOptions) (sandbox.Sandbox, error) { return &fakeSandbox{}, nil }
@@ -1308,7 +1296,7 @@ txx: {kind: task, items: {txx: {prompt: p, prepare: seed, collect: "cp $PATS_WOR
 sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 `)
 	cfg.Harnesses.Harness("opencode-openrouter").Run = `echo agent >> prepared.txt && test ! -e /pats-prepare && echo material-gone >> prepared.txt`
-	cfg.Harnesses.Harness("opencode-openrouter").CLI = "" // a stand-in: the image need not hold opencode
+	cfg.Harnesses.Harness("opencode-openrouter").CLI = ""
 	var out bytes.Buffer
 	require.NoError(t, Init(cfg, InitOptions{ConfigDir: dir, Out: &out}), "%s", out.String())
 	runDir, err := Run(cfg, Options{ConfigDir: dir, Now: time.Now(), Out: &out})
@@ -1333,10 +1321,9 @@ txx: {kind: task, items: {txx: {prompt: p, collect: "cp $PATS_WORKDIR/got.txt $P
 sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 `)
 	cfg.Harnesses.Harness("opencode-openrouter").Run = `cat /etc/pats-mark > got.txt`
-	cfg.Harnesses.Harness("opencode-openrouter").CLI = "" // a stand-in: the image need not hold opencode
+	cfg.Harnesses.Harness("opencode-openrouter").CLI = ""
 	var out bytes.Buffer
 	require.NoError(t, Init(cfg, InitOptions{ConfigDir: dir, Out: &out}), "%s", out.String())
-	// every run after init builds and pulls nothing, here or in the driver.
 	calls := dockerSpy(t)
 	_, err := Run(cfg, Options{ConfigDir: dir, Now: time.Now(), Out: &out})
 	require.NoError(t, err, "%s", out.String())
@@ -1649,14 +1636,12 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	}
 }
 
-// agentRuns is how many pair agents the fake ran.
 func (f *fakeSandbox) agentRuns() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.agents
 }
 
-// startCount is how many pair sessions the fake started.
 func (f *fakeSandbox) startCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

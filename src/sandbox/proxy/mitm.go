@@ -1,6 +1,3 @@
-// mitm: for hosts named by a url entry the proxy terminates tls with a leaf
-// signed by the per-run CA, filters each request by full url, and re-dials the
-// real host. everything else stays a tunnel (see proxy.go).
 package proxy
 
 import (
@@ -108,12 +105,10 @@ func minTime(a, b time.Time) time.Time {
 
 var errSNIMismatch = errors.New("sni does not name the CONNECT host")
 
-// handleMitm terminates the CONNECT tls with a leaf for the CONNECT host, then
-// serves the decrypted connection as http: each request is filtered by url
-// and the allowed ones forwarded to the real host via Upstream. the leaf is
-// only ever for the CONNECT host and each inner request's Host must name it
-// too: a shared front end must not be reached under a name the policy never
-// saw.
+// handleMitm terminates CONNECT tls with a per-host leaf, filters each
+// decrypted http request against the policy, and forwards allowed ones through
+// Upstream. both the leaf and each inner request's Host are bound to the
+// CONNECT host so a shared front end cannot be reached under another name.
 func (p *Proxy) handleMitm(w http.ResponseWriter, req *http.Request, host string, port uint16) {
 	hj, ok := w.(http.Hijacker)
 	if !ok {
@@ -132,9 +127,7 @@ func (p *Proxy) handleMitm(w http.ResponseWriter, req *http.Request, host string
 	}
 
 	want, _ := NormalizeHost(host)
-	// rrw.Reader may already hold bytes the client pipelined behind the
-	// CONNECT (e.g. the TLS ClientHello) -- read through it, or the handshake
-	// below stalls waiting for bytes that already arrived.
+	// preserve bytes pipelined behind CONNECT (see handleConnect in proxy.go).
 	tconn := tls.Server(bufConn{Conn: raw, r: rrw.Reader}, &tls.Config{
 		GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			if chi.ServerName != "" {

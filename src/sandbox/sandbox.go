@@ -1,6 +1,6 @@
 // Package sandbox runs a command in an isolated environment: it takes a Spec
 // (argv + workdir + env + mounts + egress policy) and runs it, streaming
-// output. drivers: container (docker/podman) now, bwrap later.
+// output. drivers: docker, podman, lxd, bwrap, and host.
 //
 // the host Workdir is bound at WorkMount and used as the working directory;
 // everything else the process needs goes in via Env and Mounts. a non-zero
@@ -10,13 +10,13 @@
 //
 //	open  -> unrestricted
 //	none  -> no network at all
-//	proxy -> no direct route out; an internal-only network plus a filtering
-//	         proxy sidecar (see src/sandbox/proxy) that decides by the policy
-//	         and audits every request as json. hosts named by a url entry get
-//	         their tls terminated with a per-run CA so requests are filtered
-//	         by full url. the CA key reaches the proxy over env only and
-//	         never touches disk; the sandboxed process gets the CA cert and a
-//	         merged trust bundle, never the key.
+//	proxy -> no direct route out (advisory under host); traffic goes through
+//	         a filtering proxy (see src/sandbox/proxy) that enforces the
+//	         policy and audits every request as json. hosts named by a url
+//	         entry get their tls terminated with a per-run CA so requests are
+//	         filtered by full url. the CA key reaches the proxy over env only
+//	         and never touches disk; the sandboxed process gets the CA cert
+//	         and a merged trust bundle, never the key.
 package sandbox
 
 import (
@@ -153,7 +153,7 @@ var ErrLaunch = errors.New("sandbox never launched")
 
 // Options is the place a driver works on.
 type Options struct {
-	Driver string // docker | podman | lxd
+	Driver string // docker | podman | lxd | bwrap | host
 	// lxd only.
 	Remote   string // an lxc remote; "" -> the cli's current one
 	VM       bool   // virtual machines rather than system containers
@@ -441,10 +441,7 @@ func (s *containerSession) Exec(ctx context.Context, cmd Cmd, stdout, stderr io.
 	// the agent runs as the host uid so the files it writes into the bound
 	// workdir are host-owned -- else collect + cleanup hit root-owned files
 	// on linux. harness images must tolerate an arbitrary uid (writable
-	// HOME/tmp).
-	// the env goes in on stdin, read by a shell before the command runs: a
-	// value on the command line is readable by any local process (ps), and
-	// one in the cli's environment would change the cli.
+	// HOME/tmp). env goes in on stdin (see envflags.go).
 	args := []string{"exec", "-u", user, "-w", dir}
 	argv := cmd.Argv
 	env := mergeEnv(s.env, cmd.Env)

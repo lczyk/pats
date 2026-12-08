@@ -64,9 +64,9 @@ jobs:
           path: ${{ steps.snapcraft.outputs.snap }}
           if-no-files-found: error
 
-  # the whole suite, a release per runner, or its smoke jobs (make
-  # spread-smoke). a release pull request changes VERSION, and a red suite is
-  # cheaper there than on its tag, which has to be VERSION.
+  # picks the full suite (one ubuntu release per runner) or just the smoke jobs
+  # (make spread-smoke). a release pull request changes VERSION, so running the
+  # full suite there catches failures before tagging.
   select:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -98,10 +98,9 @@ jobs:
               echo 'runs=["smoke"]' >> "$GITHUB_OUTPUT"
           fi
 
-  # spread's lxd suites (spread.yaml): the snap's own checks, and pairs through
-  # it with the engines it drives, nested in an lxd container of each ubuntu.
-  # a runner per release, since their nested engines on one runner slow each
-  # other's tasks down.
+  # spread's lxd suites (spread.yaml): tests the snap and its engines nested in
+  # an lxd container per ubuntu release. one runner per release keeps nested
+  # engines from slowing each other down.
   spread-snap:
     needs: [ build, select ]
     strategy:
@@ -138,8 +137,7 @@ jobs:
       - name: Set up LXD
         uses: canonical/setup-lxd@v1
 
-      # docker's FORWARD policy drops traffic on bridges it was not told
-      # about, and the spread containers' way out is lxd's bridge.
+      # allow lxdbr0 past docker's FORWARD drop policy (see lint_and_test.yml).
       - name: Let lxd's bridge past docker
         run: |
           sudo iptables -I DOCKER-USER -i lxdbr0 -j ACCEPT
@@ -165,14 +163,12 @@ jobs:
         if: always()
         run: tail -n +1 .spread/stamps/*.log || true
 
-  # every snap, a dev build on edge too, pins the images of its VERSION
-  # (src/sandbox/images.go), so none is released before they are in the
-  # registry: a release commit reaches main before its tag, and its images come
-  # only with the tag's publish_images. one job per channel at a time, across
-  # runs and tags, releases both arches; it releases nothing once a newer
-  # commit is on main (edge) or a newer release tag (beta), whose run releases
-  # instead: github does not start runs in push order, and a re-run keeps its
-  # run's commit.
+  # every snap (including dev builds on edge) pins the images for its VERSION
+  # (src/sandbox/images.go), so publish waits until those images are in ghcr:
+  # a release commit reaches main before its tag triggers publish_images.
+  # one job per channel at a time releases both arches, and skips releasing if
+  # a newer commit is on main (edge) or a newer release tag exists (beta),
+  # since github does not guarantee run order and a re-run keeps its old commit.
   publish:
     needs: spread-snap
     if: >-
@@ -232,9 +228,9 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             newer=$(git tag --list 'v*' --contains "$GITHUB_SHA" | grep -vxF "$GITHUB_REF_NAME" || true)
           else
-            # the newest commit that starts a run, on main and in this run:
-            # paths-ignore above leaves out one that only touches markdown,
-            # and a push that ends in one still runs, at that commit.
+            # compare the newest non-markdown commit on main and in this run,
+            # matching paths-ignore above (a markdown-only commit does not
+            # start a run, while a multi-commit push ending in one does).
             tip=$(git log -1 --format=%H FETCH_HEAD -- . ':(glob,exclude)**/*.md')
             mine=$(git log -1 --format=%H "$GITHUB_SHA" -- . ':(glob,exclude)**/*.md')
             newer=$([ "$tip" = "$mine" ] || echo "main at $tip")

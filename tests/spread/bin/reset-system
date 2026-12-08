@@ -1,8 +1,8 @@
 #!/bin/sh
 # reset-system takes the system back to how the snap suite left it after
 # prepare: no engine running, no firewall, nothing in the tester's home.
-# tasks share a system, and an engine's firewall rules would decide the next
-# task's.
+# tasks share a system, so an engine's firewall rules would affect the next
+# task.
 snap remove --purge docker > /dev/null 2>&1
 snap remove --purge lxd > /dev/null 2>&1
 # an apt docker purged and installed again never gets its socket unit back,

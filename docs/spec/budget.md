@@ -1,122 +1,98 @@
 # budget
 
-status: implemented. `budget-kinds.md` adds caps on tokens, tool calls, turns and time beside cost.
+budgets bound reported usage at two levels: per invocation (`--budget` on `pats run` and `pats judge`) and per pair
+(`budget:` on an agent). this doc covers the lifecycle, ledger, pair stopping, cost sources, and repeat behaviour;
+`budget-kinds.md` specifies the five budget kinds (`cost`, `tokens`, `tools`, `turns`, `time`), their grammar,
+per-harness reporting, and warnings.
 
-## problem
+## two levels
 
-nothing stops a run from spending. a model that loops keeps calling until the task's `timeout`, every pair does the
-same, and `-j` multiplies it. the openrouter key's own limit is a backstop, but a key that runs dry turns the rest of
-the run into errors instead of a clean stop, and the errors look like model failures in the report.
+- **invocation cap (`--budget`)**: once live plus finished usage across the invocation reaches any configured cap, no
+  new pair (or judge sample) starts. running pairs finish under their own bounds. unstarted pairs leave no pair
+  directory, pats logs a warning naming the cap and count of unstarted work, and the command exits non-zero
+  (`ErrBudget`).
+- **per-pair cap (`budget:` on an agent)**: when a running pair's live usage passes any cap on its agent, the agent
+  process is cancelled, its sandbox files are synced and collected as for a timeout, and the pair ends with status
+  `budget`, recording `budget_kind` and `error` in `metadata.json`.
 
-## proposal
+both levels act on reported usage rather than acting as hard billing ceilings: an in-flight request finishes before
+its usage arrives, and a single step can exceed a cap. the task's (or scorer's) `timeout` remains an independent
+bound.
 
-two caps on reported spend, in us dollars:
+## cost sources
 
-- **`pats run --budget <usd>`**, for the invocation. once the spend reaches the cap, no new pair starts. running
-  pairs finish. the run logs `WARN budget $20.00 reached at $20.13: 14 pair(s) not started` and exits non-zero. pairs
-  not started have no pair dir, and `pats score` and `pats report` see them as never run.
-- **`budget: <usd>` on an agent**, per pair. a pair whose spend passes its agent's cap is stopped: the agent is
-  killed, the sandbox's files are synced and collected as for a timeout, and the pair's status is `budget`, with
-  `error: "cost $2.04 passed its budget $2.00"` in its `metadata.json`.
+dollar cost comes from the harness's parse script (`harness-parse.md`), with openrouter list-price estimation as a
+fallback:
 
-both are limits on spend as the harness reports it, not hard ceilings: a request in flight is paid for before its
-cost is seen, and one step can cost more than a cap. the task's `timeout` stays the independent bound.
+- `opencode-openrouter`: `part.cost` on each `step_finish` event, streaming live.
+- `pi-openrouter`: `message.usage.cost.total` on each assistant `message_end` event, streaming live.
+- `claude-cli-keyless`: `total_cost_usd` on the final `result` event only. a per-agent cost cap marks a claude pair
+  `budget` at the end of its run, after its work is done. (keyless subscription-billed cost is notional.)
+- `codex-cli-keyless` and `copilot-cli-keyless`: report no dollar cost (`has_cost: false`), so they count as zero.
+- **list-price estimation**: when a harness reports tokens and no cost for an openrouter catalogue model (`models:
+  openrouter`), pats prices those tokens using the catalogue fetched during `model-preflight.md` (input, output,
+  cache read, and cache write prices, defaulting missing cache prices to the prompt price). estimated cost joins live
+  spend, triggers `budget` and `--budget`, and is stored as `cost_usd` with `cost_estimated: true` (prefixed with
+  `~` in reports). a harness-reported cost is never replaced. under `--offline` or an unreadable catalogue, no prices
+  are available and cost remains absent.
 
-## values
-
-- a cap is a finite number above zero, at most 1e6. zero, a negative number, `inf` and `nan` are errors, at load for
-  `budget` and at flag parsing for `--budget`. omitted means no cap.
-- spend is kept as `float64` dollars, summed as reported, with no rounding. the log prints two decimals.
-
-## where the cost comes from
-
-cost is whatever a harness's parse script reports (`harness-parse.md`), as it reports it:
-
-- **opencode-openrouter**: every `step_finish` event carries the step's `part.cost`, which joins the pair's live
-  spend as it streams.
-- **claude-cli-keyless**: the cost is in the final `result` event only. it joins the spend there, while the agent
-  still runs: a per-agent cap stops a claude pair at its end, with its work done, and marks it `budget`. (a
-  keyless, subscription-billed run's cost is notional anyway.)
-- **codex-cli-keyless, copilot-cli-keyless**: no dollar cost (`has_cost: false`). they count as zero.
-- **a harness that reports tokens and no cost**, on a model of the openrouter catalogue (`models: openrouter`), is
-  priced by pats: its tokens at the prices the catalogue lists for the model, read from the same fetch as the
-  model check (`model-preflight.md`). input, output, cache reads and cache writes each have their price, and a
-  cache price the catalogue leaves out is the prompt's. the amount is the pair's cost wherever a cost is read:
-  it joins the spend as the tokens are reported, a `budget` and `--budget` stop on it, and the summary holds it as
-  `cost_usd` with `cost_estimated: true`. it is an estimate: the list price is that of openrouter's default route,
-  and the provider that served a call may charge another. a cost the harness itself reports is never replaced.
-  with `--offline`, or a catalogue that could not be read, there are no prices and such a pair has no cost, as
-  before.
-- **validation**: `budget` loads on every agent: pats cannot know what a script will report. an agent whose
-  preflight reported no cost, and that has a `budget` or runs under `--budget`, is warned about once: `WARN
-  agent X reports no cost: its budget has nothing to check`. with preflight skipped nothing warns.
-- **the credential preflight** runs each agent once on a trivial prompt (`preflight.go`), before any pair. its spend
-  is not counted and not capped. it is one short prompt per agent, and the readme says the cap starts at the first
-  pair.
+credential preflight spend is neither counted nor capped. on `pats run`, the ledger's `time` clock starts once the
+preflight gate settles (`preflight-overlap.md`); on `pats judge`, it starts after preflight finishes.
 
 ## the ledger
 
-the run keeps a ledger under one mutex: the finished spend, and the running pairs' live spend by pair.
+one mutex-guarded ledger tracks `finished` usage and a `live` map keyed by active pair:
 
-- **admission.** a pair takes its `-j` slot, then asks the ledger to start. the ledger says no once finished plus
-  live spend has reached the cap. a pair told no records nothing and counts as not started.
-- **live spend.** the harness scanner adds each step's cost to the pair's entry, under the ledger's mutex (a step is
-  a few per minute, so the lock is cheap).
-- **completion.** when a pair ends, by any path (ok, error, timeout, budget, interrupt, a failure writing its
-  metadata), the ledger moves it from live to finished in one locked step: its final spend is its summary's
-  `cost_usd` when there is a summary with `has_cost`, else its live spend. so the step costs are never counted twice,
-  and spend already seen is kept when the summary is missing.
-- **overshoot.** with `-j 8`, up to 8 pairs are in flight when the cap is reached, and the run can pass its cap by
-  what they spend before finishing. the per-agent cap bounds each of them, where the harness allows. the readme says
-  so.
+- **admission**: after taking a worker slot (`-j` / `max-parallel`), the dispatcher asks the ledger to admit the pair.
+  admission fails once `finished + live` reaches any cap (`>=` for cost, tokens, tools, and turns; elapsed `>=` limit
+  for a started `time` clock). the first reached kind latches so later summary adjustments never un-reach the cap.
+  refused pairs record nothing and increment the not-started count.
+- **live updates**: each stdout line's usage delta against the live pass's previous totals is added to the pair's live
+  entry (deltas may be negative when a harness restates a total lower).
+- **completion**: when a pair ends on any path (ok, nonzero, timeout, budget, infra, error, interrupt, or metadata
+  write failure), the ledger moves it from `live` to `finished` in one locked step, using the post-run summary's
+  counts where known and falling back to live counts when no summary exists. nothing is double-counted and observed
+  spend survives missing summaries.
+- **overshoot**: up to `-j` pairs can be in flight when the invocation cap latches; they finish under their own
+  per-agent budgets and timeouts.
 
 ## stopping a pair
 
-- the agent's exec gets its own context, a child of the pair's, cancelled with the cause `errBudget` when the pair's
-  live spend passes its cap. sync and collect run on the pair's context, which the budget never cancels, so they run
-  as after a timeout.
-- the first cause wins: a pair whose deadline passed first is `timeout`, one whose cap passed first is `budget`, an
-  agent that exited on its own before either is judged by its exit code. an interrupt (ctrl-c) of the run is
-  `error: interrupted`, as now, whatever else happened.
-- a sync that fails after a budget stop is recorded with it (`cost $2.04 passed its budget $2.00; sync: ...`), as for
-  timeouts.
+- agent execution runs on a child context (`context.WithCancelCause`) cancelled with `budgetStop` once live usage
+  strictly exceeds (`>`) a per-agent cap or an agent `time` timer fires. `sync` and `collect` run on the pair's parent
+  context so files still come home.
+- **first cause wins**: an interrupt (ctrl-c / SIGTERM) always yields `error: interrupted` and clears `budget_kind`;
+  a launch failure (`sandbox.ErrLaunch`) is never turned into `budget`; otherwise a timeout expiring first yields
+  `timeout`, a budget stop firing first yields `budget`, and an agent exiting before either is judged by exit code.
+- a sync failure after a budget stop appends `; sync: <err>` to `error`, as for timeouts.
+- stop messages format dollars to two decimal places from `$0.01` up, and to two significant digits below `$0.01` so
+  sub-cent amounts never print as `$0.00`. invocation-cap warnings print two decimals (`$%.2f`).
 
-## the run cap and repeats
+## invocation cap and repeats
 
-under `--repeat` (`repeats.md`) the run cap is the budget of the whole invocation. the repeats overlap in one
-queue, so when it is reached more than one repeat may be under way: no further pair starts in any of them, and a
-repeat none of whose pairs started makes no run dir. the warning counts both, naming the repeats begun that
-have pairs not started, and the repeats not begun with their pairs: `budget $20.00 reached at $20.13: 14 pair(s) of runs 3-4/5 and 1 more run(s) (10 pair(s)) not started`
-(`of run 3/5` for one). since a pair never starts before its copy in an earlier repeat, those repeats are always
-consecutive.
+under `--repeat` (`repeats.md`), one ledger spans all overlapping repeats. once latched, no further pair starts in any
+repeat and unbegun repeats create no run directory. the warning reports partial begun repeats and unbegun repeats:
 
-the dispatcher starts the pairs it expects to run longest first (`repeats.md`), and long pairs are often the costly
-ones. so under a cap the run may finish fewer pairs than it would in selection order, and the pairs not started are
-the short ones, spread over the repeats begun rather than all in the last. that is the price of a shorter wall clock,
-and `report -N` already takes a different n per pair.
+- single run: `budget $20.00 reached at $20.13: 14 pair(s) not started`
+- repeats: `budget $20.00 reached at $20.13: 14 pair(s) of runs 3-4/5 and 1 more run(s) (10 pair(s)) not started`
+  (`of run 3/5` for one partial repeat; `5 run(s) (10 pair(s))` if reached before the first repeat begins). because a
+  pair never starts before its copy in an earlier repeat, partial begun repeats are always consecutive.
+- judges: `budget $5.00 reached at $5.12: 3 judge job(s) not started`
 
-## where it shows
+because longest-first dispatch tends to start slow, expensive pairs early, an invocation cap can leave shorter pairs
+unstarted across the begun repeats.
 
-- `budget` is a status: `runTotals` counts it (`3 ok, 1 budget`), the report's status mark and legend name it, and
-  `report --json` carries it in a pair's `status`.
-- `-v`'s totals line already shows the summed `$`. the bar's live line shows a pair's spend once non-zero.
+if a run directory creation error occurs alongside a reached budget, the budget warning is still logged, and the
+directory error is returned.
 
-## not doing
+## visibility
 
-- **no estimate-based refusal.** the cap reacts to spend. `pats run --dry-run` (`run-dry-run.md`) is where an
-  estimate answers "can i afford this" before starting.
-- **no per-task or per-suite cap.** the agent cap covers the looping model.
-- **no kill of running pairs at the run cap.** they are paid for up to that point, and killing them turns spent money
-  into error rows.
+- `budget` is a pair status: counted in `-v` totals (`3 ok, 1 budget`), marked `B` in human reports, and exposed as
+  `status: "budget"` with `budget_kind` in `report --json`.
+- `-v` totals sum dollar spend across pairs, and the live progress bar prints a pair's spend once non-zero.
 
-## tests
+## limits
 
-- a fake harness emitting opencode `step_finish` lines: a per-agent cap stops it mid-stream, status `budget`, sync
-  and collect ran, the error names both amounts.
-- `-j 1`, three pairs of $1 each, a cap of $1.5: two run, one is not started, the run errors with the count.
-- `-j 3` with a fake harness: concurrent completions and admissions never count a pair twice (race detector on).
-- a pair whose metadata write fails keeps its live spend in the ledger.
-- a deadline and a cap passing in either order give `timeout` and `budget` respectively.
-- validation: `budget: 0` and `--budget -1` are errors. `budget` on a claude agent loads, and its pair is
-  `budget` at its `result`; on a codex agent it loads and warns after preflight.
-- `report` shows a budget-stopped pair with its own mark.
+- no estimate-based refusal before starting; use `pats run -n/--dry-run` (`run-dry-run.md`) to preview cost.
+- no per-task, per-suite, or per-agent-across-run cap.
+- reaching `--budget` never kills already running pairs, so work already paid for is not turned into errors.

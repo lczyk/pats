@@ -59,10 +59,7 @@ func taskJob(runDir string, p config.TestPair, a config.Agent, t config.Task) pa
 	}
 }
 
-// runPair prepares, runs, and collects one agent call. stat must be
-// non-nil (every caller passes a fresh &pairStat{}) -- it's dereferenced
-// unconditionally below, both to tap live counters and to record the final
-// net count.
+// runPair prepares, runs, and collects one agent call. stat must be non-nil.
 func runPair(
 	ctx context.Context, cfg *config.Config, opts Options, runDir string, job pairJob,
 	sandboxes map[string]config.Sandbox, stat *pairStat,
@@ -193,9 +190,7 @@ func runPair(
 	}
 	defer stderrF.Close()
 
-	// agent output goes to the log file, always also tapped through statTap for
-	// the in-run counters (out lines + per-harness tool parse) -- the full
-	// stdout.log is still written intact. stat is never nil (see doc comment).
+	// tap stdout for live counters while writing stdout.log intact.
 	stdoutW := io.MultiWriter(stdoutF, &statTap{stat: stat, scan: statScanner(hd)})
 
 	// setup -- start, the in-sandbox prepare -- has its own budget; the
@@ -491,10 +486,8 @@ func runPair(
 	return nil
 }
 
-// pairFailed ends a pair runPair gave up on before it could say how -- its
-// sandbox did not open, its prompt did not resolve, a log could not be made
-// -- as an error pair: metadata.json names what failed, and the run's totals
-// and its report count the pair instead of losing it.
+// pairFailed records an error metadata.json for a pair that failed before
+// runPair could write one, so the run's totals and report do not lose it.
 func pairFailed(ctx context.Context, cfg *config.Config, job pairJob, sandboxes map[string]config.Sandbox, stat *pairStat, cause error) {
 	a := job.agent
 	synced := false
@@ -536,8 +529,6 @@ func discarded(setupErr error) error {
 	return errDiscard
 }
 
-// runLogged runs f with its output written to logPath and, when tee is set,
-// to tee too.
 func runLogged(logPath string, tee io.Writer, f func(io.Writer) error) error {
 	lf, err := os.Create(logPath)
 	if err != nil {
@@ -605,10 +596,8 @@ func stderrTail(b *bytes.Buffer) string {
 	return "\nstderr: " + s
 }
 
-// beforeBox runs a pair's stage and prompt-cmd in its step sandbox, with
-// the workdir, the output dir and the agent's home writable: stage's log and
-// the box's audit staged and moved in once the box has synced and closed,
-// prompt-cmd's stdout returned. a failure is the pair's setup error.
+// beforeBox runs stage and prompt-cmd in a step sandbox with rw writable,
+// moving staged logs into outDir once the box syncs and closes.
 func beforeBox(ctx context.Context, opts Options, sp *stepPlace, job pairJob, t config.Task, taskDir string, rw []string, env map[string]string) (_ []byte, err error) {
 	mounts, err := stepBindsFor(opts.ConfigDir, rw, job.stepRO)
 	if err != nil {
@@ -644,8 +633,8 @@ func beforeBox(ctx context.Context, opts Options, sp *stepPlace, job pairJob, t 
 	return prompt, nil
 }
 
-// afterBox runs a pair's collect in its step sandbox, with the workdir and
-// the output dir writable, staging its log and audit as beforeBox does.
+// afterBox runs collect in a step sandbox, staging its log and audit as
+// beforeBox does.
 func afterBox(ctx context.Context, opts Options, sp *stepPlace, job pairJob, collect step, rw []string, env map[string]string) (err error) {
 	mounts, err := stepBindsFor(opts.ConfigDir, rw, job.stepRO)
 	if err != nil {

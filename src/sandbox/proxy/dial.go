@@ -34,7 +34,6 @@ func (e *RefusedError) Error() string {
 	return fmt.Sprintf("dial %s refused: %s", e.Addr, e.Reason)
 }
 
-// check is the verdict for one target address.
 func (g *Guard) check(addr netip.Addr) error {
 	addr = addr.Unmap()
 	if addr.IsUnspecified() {

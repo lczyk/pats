@@ -193,8 +193,6 @@ func (l *lxd) RemoveImage(ctx context.Context, id string) error {
 	return nil
 }
 
-// Upstream is the fingerprint an image remote's alias names now for this
-// server's architecture and instance type.
 // Arch is the server's: an image there runs on it.
 func (l *lxd) Arch(ctx context.Context, _ string) (string, error) {
 	c, err := l.ready(ctx)
@@ -204,11 +202,12 @@ func (l *lxd) Arch(ctx context.Context, _ string) (string, error) {
 	return c.serverArch(ctx)
 }
 
+// Upstream is the fingerprint an image remote's alias names now for this
+// server's architecture and instance type.
 func (l *lxd) Upstream(ctx context.Context, ref string) (string, error) {
 	return l.remoteFingerprint(ctx, ref)
 }
 
-// Usage is what the server records of image id's use.
 func (l *lxd) Usage(ctx context.Context, id string) (ImageUse, error) {
 	c, err := l.ready(ctx)
 	if err != nil {

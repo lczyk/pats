@@ -38,16 +38,12 @@ func TestUsesContext(t *testing.T) {
 	} {
 		assert.Equal(t, usesContext([]byte(body), nil), want, "dockerfile: %q", body)
 	}
-	// unreadable dockerfile (caller's read failed) -> assume it uses the
-	// context (fail-safe) -- the fail-safe now lives in usesContext itself, not
-	// in a read it performs, since the caller reads the dockerfile once and
-	// shares the result.
+	// caller's read failed -> fail safe and assume the dockerfile uses the context.
 	assert.Equal(t, usesContext(nil, os.ErrNotExist), true)
 }
 
-// readDockerfile mimics what buildImages does: read the dockerfile once and
-// hand the result (data, err) to the functions that used to each read it
-// themselves.
+// readDockerfile reads a dockerfile once so helpers share (data, err) as
+// buildContainerImage does.
 func readDockerfile(dockerfile string) ([]byte, error) {
 	return os.ReadFile(dockerfile)
 }

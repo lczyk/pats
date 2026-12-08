@@ -59,7 +59,6 @@ func podmanTarget(ctx context.Context, c *container) (Target, error) {
 	return Target{Key: "podman:local", Daemon: "local"}, nil
 }
 
-// podmanEnv aims podman's cli as o says, through the environment it reads.
 func podmanEnv(o Options) []string {
 	var env []string
 	if o.ContainerHost != "" {

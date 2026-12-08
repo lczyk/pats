@@ -50,8 +50,7 @@ var execBackends = []execBackend{
 // status is the result, not an error, as with a real one; one that exits 0
 // once signalled reports the cancel. one that finishes on its own is not
 // signalled and nothing is cancelled, and on a context already done nothing
-// starts: ErrLaunch. host, with no client and no runner to fake, is held to
-// the same results on real processes.
+// starts: ErrLaunch. host is tested on real processes in TestExecCancelHost.
 func TestExecCancel(t *testing.T) {
 	for _, b := range execBackends {
 		for _, tc := range []struct {

@@ -217,7 +217,7 @@ func TestStartEgressProxyMitm(t *testing.T) {
 		b, _ := os.ReadFile(filepath.Join(caDir, e.Name()))
 		assert.Equal(t, strings.Contains(string(b), "PRIVATE KEY"), false)
 	}
-	// merged bundle keeps the image's system roots (tunneled hosts need them).
+	// merged bundle keeps the image's system roots (tunnelled hosts need them).
 	b, _ := os.ReadFile(bundlePath)
 	assert.ContainsString(t, string(b), "systemroots")
 }
@@ -357,7 +357,6 @@ func TestPrepareCleansUpOnError(t *testing.T) {
 	assert.Equal(t, len(left), 0)
 }
 
-// testPool is the default egress pool.
 var testPool = netip.MustParsePrefix("10.213.0.0/16")
 
 func TestNextSubnet(t *testing.T) {

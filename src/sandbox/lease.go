@@ -18,13 +18,11 @@ import (
 // the run lives, so `pats clean` tells a live run from a dead one by it.
 // lxd keeps its runs' leases on the server instead (the marker acl).
 
-// leaseSuffix and leasePrefix spell a lease file's name.
 const (
 	leasePrefix = "run-"
 	leaseSuffix = ".lease"
 )
 
-// hostLease is this process's lease file, made once.
 type hostLease struct {
 	once       sync.Once
 	err        error
@@ -32,13 +30,10 @@ type hostLease struct {
 	stop, done chan struct{}
 }
 
-// cacheDir is where pats keeps its per-user state: the temp root, the
-// client id, the lease files.
 func cacheDir() (string, error) {
 	return CacheDir()
 }
 
-// leasePath is the lease file of a run.
 func (p *process) leasePath(token string) (string, error) {
 	dir, err := p.home()
 	if err != nil {
@@ -73,7 +68,6 @@ func (p *process) holdLease() error {
 	return x.err
 }
 
-// writeLease writes the lease's host and pid, its time the clock's now.
 func (p *process) writeLease(path string) error {
 	host, _ := os.Hostname()
 	if err := os.WriteFile(path, fmt.Appendf(nil, "%s %d\n", host, os.Getpid()), 0o644); err != nil {
@@ -109,7 +103,6 @@ func (p *process) renewLease(t ticker, last time.Time) {
 	}
 }
 
-// endLease stops the renewal and removes the lease file.
 func (p *process) endLease() {
 	x := &p.lease
 	if x.stop == nil {
@@ -122,7 +115,6 @@ func (p *process) endLease() {
 	x.stop = nil
 }
 
-// leaseFile is a run's lease as its file says.
 type leaseFile struct {
 	host string
 	pid  int
@@ -176,7 +168,6 @@ func (p *process) readLease(token string) (l leaseFile, ok bool, err error) {
 	return readLeaseAt(path)
 }
 
-// readLeaseAt reads the lease file at path; ok is false when there is none.
 func readLeaseAt(path string) (l leaseFile, ok bool, err error) {
 	st, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {

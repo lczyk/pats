@@ -41,10 +41,8 @@ type reportJudge struct {
 	DurationS    float64  `json:"duration_s"`
 	// AdvisorySamples are the samples whose egress was advisory (the host
 	// driver).
-	AdvisorySamples int `json:"advisory_samples"`
-	// KeyMisuse are the urls a key proxy refused one of its samples'
-	// placeholders at.
-	KeyMisuse []string `json:"key_misuse,omitempty"`
+	AdvisorySamples int      `json:"advisory_samples"`
+	KeyMisuse       []string `json:"key_misuse,omitempty"`
 }
 
 type reportRun struct {
@@ -77,12 +75,10 @@ type reportPair struct {
 	OutputTokens     *int     `json:"output_tokens"`
 	ReasoningTokens  *int     `json:"reasoning_tokens"`
 	CostUSD          *float64 `json:"cost_usd"`
-	// CostEstimated says cost_usd is the tokens at the model's list price,
-	// for a harness that reports none.
-	CostEstimated   bool     `json:"cost_estimated"`
-	PremiumRequests *int     `json:"premium_requests"`
-	DeniedEgress    []string `json:"denied_egress"`
-	BlockedEgress   []string `json:"blocked_egress"`
+	CostEstimated    bool     `json:"cost_estimated"`
+	PremiumRequests  *int     `json:"premium_requests"`
+	DeniedEgress     []string `json:"denied_egress"`
+	BlockedEgress    []string `json:"blocked_egress"`
 	// KeyMisuse are the urls a key proxy refused a placeholder at.
 	KeyMisuse []string `json:"key_misuse,omitempty"`
 	// EgressEnforced is false when the pair's egress was advisory (the host

@@ -2,8 +2,8 @@ summary: a docker pair through the snap's plug, on an apt docker and the docker 
 
 systems: [ubuntu-24.04, ubuntu-26.04]
 
-# native: a pats that is not the snap against the docker snap, whose cli opens
-# no file under /tmp or a hidden dir of the home (docs/spec/docker-snap-paths.md).
+# native: non-snap pats against the docker snap, whose cli cannot open files
+# under /tmp or hidden dirs in $HOME (docs/spec/docker-snap-paths.md).
 environment:
   ENGINE/apt: docker-apt
   ENGINE/snap: docker-snap

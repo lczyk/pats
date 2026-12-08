@@ -8,14 +8,14 @@ import (
 	"time"
 )
 
-// Runs lists everything on the server a pats run made, by its user.pats.run
-// token: instances and images in the pats project, bridges and acls in the
-// default one, and the run's marker with its lease. the server holds every
-// run's record, so every run is judged by it. a cached image (one a
-// pats-img-<key> alias names) is not a run's, even though the run that built
-// it stamped it: only a run's private alias on it is. an image under a run's
-// private alias alone is listed with its last use (see Clean). the shared
-// uplink is listed as no run's.
+// Runs lists everything on the server a pats run made, grouped by its
+// user.pats.run token: instances and images in the pats project, bridges
+// and acls in the default project, and each run's lease marker. the shared
+// uplink belongs to no run.
+//
+// a cached image (named by a pats-img-<key> alias) does not belong to the
+// run that built it -- only a run-private alias on it does. an image with
+// only a run-private alias is listed with its last use (see Clean).
 func (l *lxd) Runs(ctx context.Context) ([]RunRecord, error) {
 	c := *l
 	if c.o.Remote == "" {
@@ -202,7 +202,6 @@ func (l *lxd) ImageChildren(ctx context.Context) (map[string][]Resource, error) 
 	return nil, nil
 }
 
-// Remove removes one thing a run left; one already gone is no error.
 func (l *lxd) Remove(ctx context.Context, r Resource) error {
 	c := *l
 	if c.o.Remote == "" {

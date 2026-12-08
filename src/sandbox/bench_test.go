@@ -97,6 +97,8 @@ func benchLayer(b *testing.B, n, size int) (gz []byte, raw int64) {
 	return buf.Bytes(), int64(n * size)
 }
 
+// BenchmarkTar is lxd's Push and Pull of a workdir, the daemon aside: the
+// tree written as a tar, and a tar unpacked onto the host.
 func BenchmarkTar(b *testing.B) {
 	src := b.TempDir()
 	size := benchTree(b, src, 20, 2000, 4<<10)

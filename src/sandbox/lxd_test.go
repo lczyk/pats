@@ -97,9 +97,10 @@ func fakeLXD(t *testing.T, o Options, s ...SandboxOptions) (*lxd, *fakeLXC) {
 	return l, f
 }
 
-// an open sandbox: made stopped from the image (on its own server) in the pats project on the
-// pinned remote, stamped as this run's, its own bridge and acl in the default
-// project, the expanded config checked before start, the workdir pushed.
+// an open sandbox: made stopped from the image (on its own server) in the
+// pats project on the pinned remote, stamped as this run's, with its own
+// bridge and acl in the default project, expanded config checked before
+// start, and workdir pushed.
 func TestLXDStartOpen(t *testing.T) {
 	l, f := fakeLXD(t, Options{Driver: "lxd"}, SandboxOptions{Image: "pats-img-x", Limits: Limits{CPU: 2, Memory: "4GiB", Disk: "10GiB"}})
 	work := t.TempDir()
@@ -1067,8 +1068,8 @@ func TestLXDOperationNames(t *testing.T) {
 // refused says whether err is an entry refused for leaving its destination:
 // by its own name, or by the root it was written through.
 func refused(err error) bool {
-	// go 1.26.3 says "file exists" of a mkdir over a link out of the
-	// root: refused all the same, in other words.
+	// as of go 1.26.3, os.Root returns fs.ErrExist for a mkdir over a symlink
+	// leaving the root, which still counts as a refusal.
 	return errors.Is(err, errEscape) || errors.Is(err, fs.ErrExist) ||
 		(err != nil && strings.Contains(err.Error(), "path escapes from parent"))
 }

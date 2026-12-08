@@ -10,50 +10,45 @@ import (
 	"time"
 )
 
-// Driver is one place sandboxes run -- a docker or podman daemon, an lxd
-// server -- and every concern pats has of it: its identity, its images, the
-// sandboxes it makes. a value is bound to its place: two lxd remotes are two
-// drivers of one kind. see docs/spec/sandbox-seams.md, "drivers".
+// Driver is one execution backend (docker, podman, lxd, bwrap, or host),
+// bound to a single target (e.g. one lxd remote). see
+// docs/spec/sandbox-seams.md, "drivers".
 type Driver interface {
-	// Target names the place in a pin file, resolved now, with the daemon
-	// that answers and its version where the place says.
+	// Target names the place in a pin file, with the daemon id and server
+	// version when available.
 	Target(ctx context.Context) (Target, error)
-	// CPUs is the place's cpu count, for -j auto; 0 when unknown.
+	// CPUs returns the backend's cpu count for -j auto, or 0 when unknown.
 	CPUs(ctx context.Context) int
 
-	// Resolve is the image ref names now; an error wrapping ErrNoImage
-	// when the place has none.
+	// Resolve returns the image named by ref, wrapping ErrNoImage if absent.
 	Resolve(ctx context.Context, ref string) (Image, error)
-	// Images is every image id the place holds, tagged or not.
+	// Images returns every image id held by the backend, tagged or not.
 	Images(ctx context.Context) (map[string]bool, error)
-	// Pull makes ref present: fetched when absent or forced, else left.
-	// fetched says whether this call brought it.
+	// Pull ensures ref is present, fetching when absent or forced.
 	Pull(ctx context.Context, ref string, force bool, log io.Writer) (img Image, fetched bool, err error)
-	// Build builds one layer, or finds the one built from identical
-	// inputs, and returns the base it built on as resolved for its key.
+	// Build builds one layer (or reuses an identical cached build) and
+	// returns the resolved base used for its key.
 	Build(ctx context.Context, spec BuildSpec, log io.Writer) (img Image, base string, built bool, err error)
-	// ProxyImage makes the egress proxy image this place's sandboxes use
-	// present: pulled from ref (containers), or built (lxd).
+	// ProxyImage ensures the egress proxy is present: pulled from ref
+	// (containers), built (lxd), or forwarder binary fetched from ref (bwrap).
 	ProxyImage(ctx context.Context, ref string, force bool, log io.Writer) (img Image, fetched bool, err error)
-	// Stamps are the versions of clis inside image id, for those it has.
+	// Stamps returns the versions of the requested clis present in image id.
 	Stamps(ctx context.Context, id string, clis []string) (map[string]string, error)
-	// RemoveImage removes image id; one in use stays and says so, one
-	// already gone is no error.
+	// RemoveImage removes image id; an image in use errors, while a missing
+	// image is a no-op.
 	RemoveImage(ctx context.Context, id string) error
-	// Upstream is the id or digest ref's source names now, for staleness.
+	// Upstream returns the current upstream id or digest for ref.
 	Upstream(ctx context.Context, ref string) (string, error)
-	// Arch is the arch a harness cli is placed for in an image built on base:
-	// the base image's own under a container engine, which may hold one it
-	// emulates, the server's under lxd, this machine's under bwrap. amd64 or
-	// arm64, the two pats places for.
+	// Arch returns the harness cli architecture (amd64 or arm64) for an image
+	// built on base: the base image's arch under container engines (which may
+	// emulate), the server's under lxd, or the local host's under bwrap.
 	Arch(ctx context.Context, base string) (string, error)
 
-	// Sandbox makes sandboxes of one image here.
 	Sandbox(o SandboxOptions) (Sandbox, error)
 
-	// Runs is what the place holds of each run, unjudged (see Clean).
+	// Runs returns unjudged per-run resources held by the backend (see Clean).
 	Runs(ctx context.Context) ([]RunRecord, error)
-	// Remove removes one thing a run left; one already gone is no error.
+	// Remove deletes one run resource; an already-missing resource is a no-op.
 	Remove(ctx context.Context, r Resource) error
 }
 
@@ -258,24 +253,21 @@ func engineRunner(o Options) runner {
 	return r
 }
 
-// Shutdown ends this process's hold on every place it used: lxd's lease
-// renewal stops and its markers go. what a run made is already gone (each
-// session closes its own); a crash skips this, and `pats clean` sees the
-// lease go stale.
+// Shutdown ends this process's leases across all drivers (host lease file and
+// lxd server markers) and retries deferred lxd deletions. a crash skips this,
+// leaving `pats clean` to sweep once the lease goes stale.
 func Shutdown() { defaultProcess.shutdown() }
 
-// notFound says whether a cli's error says the thing asked for is not
-// there: docker's, podman's and lxd's words for it.
+// notFound reports whether a cli error means the requested object is absent.
 func notFound(err error) bool {
 	m := strings.ToLower(err.Error())
 	if strings.Contains(m, "executable file not found") {
-		return false // the engine's cli is missing, which says nothing of an image
+		return false // missing cli binary says nothing about the image
 	}
 	return strings.Contains(m, "no such image") || strings.Contains(m, "image not known") ||
 		strings.Contains(m, "not found")
 }
 
-// noImage wraps err as ErrNoImage when it says the image is not there.
 func noImage(err error) error {
 	if err != nil && notFound(err) && !errors.Is(err, ErrNoImage) {
 		return fmt.Errorf("%w: %w", ErrNoImage, err)

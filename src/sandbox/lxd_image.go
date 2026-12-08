@@ -42,15 +42,12 @@ type lxdImageSpec struct {
 	// Harness is the clis placed in the image, after Argv: this layer's own
 	// step is pats's tools, and the project's provision is the layer above.
 	Harness []Placed
-	// Progress and Warn, when set, get each build step and warning as they
-	// happen; the log gets them too.
+	// Progress and Warn: see BuildSpec.
 	Progress func(msg string)
 	Warn     func(msg string)
-	// Role (sandbox | project | proxy) and Sandbox are recorded on the
-	// image as pats.role and pats.sandbox, for people listing images.
+	// Role (sandbox | project | proxy) and Sandbox: see BuildSpec.
 	Role, Sandbox string
-	// Force builds even when an image of the key exists, and points the
-	// key's alias at the new one.
+	// Force: see BuildSpec.
 	Force bool
 	// Limits and Nested: see BuildSpec. no part of the key.
 	Limits Limits
@@ -267,12 +264,10 @@ func (l *lxd) poolSpace(ctx context.Context) (free, total uint64, ok bool) {
 	return res.Space.Total - res.Space.Used, res.Space.Total, true
 }
 
-// fingerprint is an image's fingerprint: a pats-img- alias in the pats
-// project, anything else as the cli resolves it.
+// fingerprint resolves ref to a 64-hex image fingerprint: a remote:alias
+// ref via lxc image list, or a fingerprint, alias, or unique hex prefix in
+// the pats project via the rest api (never lxc image info's text output).
 func (l *lxd) fingerprint(ctx context.Context, ref string) (string, error) {
-	// json, never lxc image info's text: an image on another remote through
-	// image list, one on the sandbox's own server (where instances are made
-	// from it, in the pats project) through the rest api.
 	if strings.Contains(ref, ":") {
 		return l.remoteFingerprint(ctx, ref)
 	}
@@ -357,7 +352,8 @@ func imageKey(fp string, spec lxdImageSpec, vm bool) (string, error) {
 	// the pats version too: a layer on a custom base inherits no other.
 	fmt.Fprintf(h, "provisioner=%s\nbase=%s\nvm=%v\npats=%s\n", provisionerVersion, fp, vm, version.Info.Version)
 	if vm {
-		// a vm image built before vmNetplan has no address in a pair.
+		// invalidates vm images built before vmNetplan (which get no address in
+		// a pair); bump when vmNetplan changes.
 		fmt.Fprintf(h, "vmnet=1\n")
 	}
 	if spec.Key != "" {
@@ -596,11 +592,10 @@ func (l *lxd) build(ctx context.Context, spec lxdImageSpec, baseFP, alias string
 		pub = append(pub, componentProp+name+"="+stamps[name])
 	}
 	spec.step(log, "publishing %s", alias)
-	// a publish the client saw fail may still have made the image, so from
-	// here a failed build removes it under the private alias, if it is there,
-	// unless a claim that seemed to fail (a cancelled one) made it the
-	// alias's. when that cannot be read, the image stays: pats clean takes a
-	// run-private alias, and its image once nothing else names it.
+	// a publish that appears to fail may still have created the image, so on
+	// error remove it via its private alias. if a claim already pointed the
+	// shared alias at it, drop only the private alias; if the alias cannot be
+	// read, leave cleanup to pats clean.
 	var mine string
 	defer func() {
 		if err == nil {

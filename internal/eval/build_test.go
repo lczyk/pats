@@ -22,28 +22,20 @@ func TestResolveBuildSpec(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "Dockerfile.other"), []byte("FROM scratch\n"), 0o644))
 
-	// a dir spec -> context is the dir, Dockerfile inside it.
 	ctxDir, df, err := resolveBuildSpec(dir, ".")
 	require.NoError(t, err)
 	assert.Equal(t, ctxDir, dir)
 	assert.Equal(t, df, filepath.Join(dir, "Dockerfile"))
 
-	// a file spec -> context is its dir.
 	ctxDir, df, err = resolveBuildSpec(dir, "Dockerfile.other")
 	require.NoError(t, err)
 	assert.Equal(t, ctxDir, dir)
 	assert.Equal(t, df, filepath.Join(dir, "Dockerfile.other"))
 
-	// missing spec -> error.
 	_, _, err = resolveBuildSpec(dir, "nope")
 	assert.Error(t, err, "build context")
 }
 
-// an lxd sandbox's image: with no base the pats sandbox is built first and
-// the sandbox's own provision on top of it, keyed in a chain; each build's
-// progress and warnings reach the run's output under the sandbox's id, its
-// output the sandbox's build log, and a failure carries the log's tail and
-// where the whole log is.
 func TestLXDImageBuild(t *testing.T) {
 	type call struct {
 		base   string
@@ -176,7 +168,6 @@ func TestLXDImageBuild(t *testing.T) {
 	})
 }
 
-// buildingHost builds with build.
 type buildingHost struct {
 	*fakeHost
 	build func(spec sandbox.BuildSpec, log io.Writer) (sandbox.Image, string, bool, error)

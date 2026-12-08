@@ -30,9 +30,6 @@ func costMeta(agent, task, model string, cost float64, has bool) pairMeta {
 		Summary: &runSummary{CostUSD: cost, HasCost: has}}
 }
 
-// the dry run lists each pair with the median cost of the same pair before
-// (same agent, task, harness, model and effort, with a cost), makes no run
-// dir and starts no sandbox; --json says the same as json lines.
 func TestDryRun(t *testing.T) {
 	old := newSandbox
 	newSandbox = func(o sandbox.Options, s sandbox.SandboxOptions) (sandbox.Sandbox, error) {
@@ -92,7 +89,6 @@ sux: {kind: suite, items: {sux: {agents: avx, tasks: tvx}}}
 	assert.ContainsString(t, out.String(), "INFO 2 pair(s), est $2.00 + 1 unknown, under --budget $20.00, --budget also caps tools=300,turns=40 (no estimate)\n")
 }
 
-// a project with no runs yet estimates every pair as unknown.
 func TestDryRunNoHistory(t *testing.T) {
 	dir := t.TempDir()
 	cfg := parseCfg(t, `
@@ -108,7 +104,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	assert.ContainsString(t, out.String(), "est unknown (no history)")
 }
 
-// a history file that cannot be read stops the dry run with its path.
 func TestDryRunUnreadableHistory(t *testing.T) {
 	dir := t.TempDir()
 	cfg := parseCfg(t, `

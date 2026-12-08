@@ -35,11 +35,11 @@ type harness struct {
 // stray prompt.txt next to the fixture gets noticed and commented on.
 const promptName = "prompt.txt"
 
-// newHarness resolves agent a, on harness entry hd, into sandbox sb, with te
-// (the task's egress additions; zero for preflight) folded into the policy. the caller writes the prompt to
-// promptPath() before run; runID "" (preflight) leaves PATS_RUN_NAME unset and
-// turns on the egress self-test; auditPath "" turns the egress audit log off;
-// label prefixes the no-creds warning.
+// newHarness resolves agent a (on harness entry hd) into sandbox sb, folding
+// te (task egress additions; zero for preflight) into the policy. the caller
+// writes the prompt to promptPath() before exec. runID "" (preflight) leaves
+// PATS_RUN_NAME unset and enables the egress self-test; auditPath "" disables
+// the egress audit log; label prefixes the no-creds warning.
 func newHarness(opts Options, a config.Agent, hd *machine.Harness, sb config.Sandbox, te config.TaskEgress, workDir, runID, auditPath, label string) (*harness, error) {
 	box, err := newSandbox(placeOptions(sb), sandbox.SandboxOptions{
 		Image: sb.Image, Trees: sb.Trees, Profiles: sb.Profiles, Config: sb.Config, ProxyImage: sb.ProxyImage, Nested: sb.Nested.Driver(),
@@ -85,10 +85,10 @@ func newHarness(opts Options, a config.Agent, hd *machine.Harness, sb config.San
 	return &harness{box: box, spec: spec, homeDir: hs.dir, paths: paths, cleanup: hs.cleanup}, nil
 }
 
-// promptPath is the host path the prompt must be written to before run.
+// promptPath is the host path where the prompt must be written before exec.
 func (h *harness) promptPath() string { return filepath.Join(h.homeDir, promptName) }
 
-// harnessRun is the outcome of one harness.run.
+// harnessRun is the outcome of one harness.exec.
 type harnessRun struct {
 	code     int
 	err      error // launch / driver failure; nil on a plain non-zero exit
@@ -116,13 +116,10 @@ func bounded(ctx context.Context, timeout time.Duration, f func(context.Context)
 	dur := time.Since(t0).Seconds()
 
 	// decide timeout from rctx.Err(), not err: on deadline the sandbox kills
-	// the container, which exits non-zero (137) -- the driver maps any
-	// *exec.ExitError to (code, nil), so err is nil on a timed-out run too.
-	// ctrl+C (context.Canceled on the parent ctx) is not a timeout. the one
-	// exception is a launch failure: sandbox setup (egress in particular) can
-	// run under the same deadline, so a slow setup can fail *and* leave rctx
-	// expired -- that's an error with nothing to collect, not a timed-out
-	// agent, and the real cause belongs in the metadata.
+	// the container (exit 137) and the driver maps *exec.ExitError to (code, nil).
+	// ctrl+c cancels the parent ctx rather than hitting DeadlineExceeded.
+	// exclude sandbox.ErrLaunch because slow setup (e.g. egress) can fail and
+	// expire rctx at the same time; that is a launch error, not an agent timeout.
 	timedOut := errors.Is(rctx.Err(), context.DeadlineExceeded) && !errors.Is(err, sandbox.ErrLaunch)
 	return harnessRun{code: code, err: err, timedOut: timedOut, dur: dur}
 }
@@ -296,15 +293,9 @@ func keyDrop(cfg *config.Config, a config.Agent) []string {
 	return nil
 }
 
-// mergeHosts appends extras not already in hosts (exact string match; overlap
-// via wildcards is harmless -- the proxy just sees a redundant entry).
-//
-// hosts is copied before appending: the caller passes cfg.Sandboxes[i].Egress.Allow,
-// shared by every concurrent pair. today an in-place append is safe because
-// yaml.v3 decodes sequences with cap == len (verified), so the append below
-// always reallocates -- but nothing enforces that invariant, and a future
-// caller (or yaml.v3 change) could silently start corrupting a sibling pair's
-// egress policy.
+// mergeHosts returns a copy of hosts with any entries from extras not already
+// present (exact match; wildcard overlap is harmless). copying avoids mutating
+// a backing array shared across concurrent pairs.
 func mergeHosts(hosts, extras []string) []string {
 	seen := map[string]bool{}
 	for _, h := range hosts {
@@ -319,9 +310,9 @@ func mergeHosts(hosts, extras []string) []string {
 	return out
 }
 
-// mergeEntries is mergeHosts for a policy's entries: an extra is dropped
-// when one written the same way, exceptions and all, is already there.
-// entries is copied before appending, for mergeHosts' reason.
+// mergeEntries is like mergeHosts for policy entries, deduplicating with Same.
+// copies entries before appending because callers pass cfg.Sandboxes[i].Egress.Allow
+// and Deny, which are shared across concurrent pairs.
 func mergeEntries(entries, extras []proxy.RawEntry) []proxy.RawEntry {
 	out := append([]proxy.RawEntry(nil), entries...)
 	for _, e := range extras {

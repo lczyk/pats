@@ -25,10 +25,9 @@ func dockerOrSkip(t *testing.T) {
 	}
 }
 
-// first sandboxed e2e of the agent layer: a harness runs in docker, sees its
-// PATS_* env, and writes a file into the mounted workdir (visible on host).
-// the harness's command is overridden with a no-cred stand-in so the test needs
-// no real cli/creds.
+// e2e of the agent layer: a harness runs in docker, sees its PATS_* env and
+// writes a file into the mounted workdir (visible on the host). the command
+// is replaced with a no-cred stand-in so the test needs no real cli or creds.
 func TestHarnessThroughSandbox(t *testing.T) {
 	dockerOrSkip(t)
 	dir := t.TempDir()
@@ -128,7 +127,7 @@ func TestCredEnvIsKindSpecific(t *testing.T) {
 	assert.Equal(t, hasToken, true)
 	assert.Equal(t, len(copilot), 1) // GITHUB_TOKEN stays behind
 
-	// an unknown kind inherits nothing rather than everything.
+	// an unknown harness inherits nothing rather than everything.
 	unknown, hasToken := CredEnv(entry("no-such-kind"))
 	assert.Equal(t, len(unknown), 0)
 	assert.Equal(t, hasToken, false)

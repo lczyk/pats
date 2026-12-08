@@ -45,7 +45,6 @@ type engine struct {
 
 var engines = map[string]engine{}
 
-// registerEngine adds an engine and its driver.
 func registerEngine(name string, e engine) {
 	engines[name] = e
 	registerDriver(name, driverDef{

@@ -72,9 +72,9 @@ you might want to choose pats instead if you want lxd (container or vm, remote o
 
 also pats has a more sophisticated egress proxy (if anyone from harbor comes across this, pls ff to use / get inspired! :D). harbor has only allowlists, so a task that needs a host open but one repo or path on it closed has no harbor form. there is no per-request log either, so nothing tells you whether the agent fetched the answer.
 
-anoter difference is that harbor tasks are self-contained packages with no shared defaults and no host-side steps. that means they are very isolated but also can be cumbersome and one tends to need a generator file.
+another difference is that harbor tasks are self-contained packages with no shared defaults and no host-side steps. that means they are very isolated but also can be cumbersome and one tends to need a generator file.
 
-pats is by-design poor in terms of the output formatting -- it expects ppl to do the parsing of the .pats ouptut themselves. having said that `harbor view` *is* really nice...
+pats is by-design poor in terms of the output formatting -- it expects ppl to do the parsing of the .pats output themselves. having said that `harbor view` *is* really nice...
 
 ## uipath coder_eval
 

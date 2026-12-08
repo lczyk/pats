@@ -22,11 +22,9 @@ import (
 // a float; pats aggregates per (agent,task) then per agent.
 func TestScoreExec(t *testing.T) {
 	dir := t.TempDir()
-	// scorer: 1.0 if the output contains "good", else 0.0.
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "has-good.sh"),
 		[]byte("#!/bin/sh\ngrep -q good \"$PATS_SCORED_DIR/stdout.log\" && echo 1.0 || echo 0.0\n"), 0o755))
 
-	// fake run dir: agent a ran two tasks, one good one bad.
 	run := filepath.Join(dir, ".pats", "runs", "20260621-1")
 	for task, body := range map[string]string{"t1x": "this is good", "t2x": "this is bad"} {
 		od := filepath.Join(run, "axx", task)
@@ -48,10 +46,9 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: [t1x, t2x], scorers: [has-g
 
 	assert.Equal(t, rep.PerPair["axx/t1x"], 1.0)
 	assert.Equal(t, rep.PerPair["axx/t2x"], 0.0)
-	assert.Equal(t, rep.PerAgent["axx"], 0.5) // mean of the two tasks
+	assert.Equal(t, rep.PerAgent["axx"], 0.5)
 	assert.Equal(t, rep.Overall, 0.5)
 
-	// scores.json written into the run dir.
 	_, err = os.Stat(filepath.Join(run, "scores.json"))
 	require.NoError(t, err)
 }
@@ -525,7 +522,7 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: [txx], scorers: [one]}}}
 	assert.That(t, !strings.Contains(out.String(), "overall"), "no report table under all")
 	assert.That(t, !strings.Contains(out.String(), "run stats"), "no stats table under all")
 
-	for _, r := range runs { // every run got its scores.json
+	for _, r := range runs {
 		_, err := os.Stat(filepath.Join(dir, ".pats", "runs", r, "scores.json"))
 		require.NoError(t, err)
 	}

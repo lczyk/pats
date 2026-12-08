@@ -6,10 +6,9 @@ deadlock_detection: true
 ---
 # lxd instance delete vs a server-side create that outlives its client.
 #
-# models: src/sandbox/lxd.go deleteInstance and instanceBusy, as called from
+# models: src/sandbox/lxd.go deleteInstance and instanceBusy, called from
 # lxdSession.Close (agent), closeEgress (proxy) and build (builder). the
-# server, its create operation and the deadline that kills the lxc client
-# are the environment. a model, not the code: the real loop gets a test.
+# server, its create operation and the client deadline are the environment.
 #
 # run: timeout -k 10 120 fizz lxd_delete.fizz
 #
@@ -20,21 +19,15 @@ deadlock_detection: true
 # R2: WHEN the server's create finishes within the retry budget, THE SYSTEM
 #     SHALL report success.
 # R3: Close SHALL return.
-# R2 is checked as coverage (KilledThenOk: success after a retried round is
-# reachable), not as a property; at this size that is the whole of it.
+# R2 is checked as coverage (KilledThenOk).
 #
-# CHECK_FIRST picks the order inside one retry round:
-#   False -- delete, then ask whether an operation still names the instance
-#            (the code at 11c7012). fails R1: the kill lands mid-create, the
-#            delete says not found, the create finishes, the ask sees nothing
-#            running, Close reports ok and the instance stays.
-#   True  -- ask first, then delete: a create that was not running before the
-#            delete cannot finish after it. passes; the code does this now.
-#
-# the ask (GET /1.0/operations) may fail (QUERY_FAILS). the code reads a failed
-# ask as busy and retries (instanceBusy): passes. QUERY_UNKNOWN_IS_BUSY = False
-# reads it as "nothing running" and fails R1: the kill lands mid-create, the ask
-# fails, the delete says not found, Close reports ok, the create finishes.
+# flags:
+#   CHECK_FIRST (True): query operations before deleting, so a create not
+#     running before delete cannot finish after it. False (delete then query)
+#     fails R1 when a mid-create kill races the create finishing.
+#   QUERY_FAILS (True): GET /1.0/operations may fail.
+#   QUERY_UNKNOWN_IS_BUSY (True): treat a failed query as busy and retry.
+#     False treats it as idle and fails R1.
 
 CHECK_FIRST = True
 K = 2   # retry rounds before giving up (instanceGone)

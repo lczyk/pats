@@ -9,9 +9,6 @@ import (
 	"github.com/lczyk/assert/require"
 )
 
-// the docker snap's cli reads a build context under the home, a hidden dir
-// below its top included, and none outside it, in a hidden dir at its top or
-// in another snap's data.
 func TestDockerSnapReach(t *testing.T) {
 	base := t.TempDir()
 	home := filepath.Join(base, "home")

@@ -35,7 +35,7 @@ type progress struct {
 	active    []*inflight // in start order
 	drawn     int         // region lines currently on screen
 	ticker    *time.Ticker
-	pollEvery int // refresh the net count every N redraw ticks (it's pricier i/o)
+	pollEvery int
 	stop      chan struct{}
 	donec     chan struct{} // closed when the ticker goroutine has exited
 	// size is the terminal's columns and rows, asked for at each frame; nil
@@ -55,7 +55,7 @@ const (
 // ticker's egress-log poll, and all are read by the renderer.
 type pairStat struct {
 	out     int64 // stdout lines (stream-json events)
-	tools   int64 // tool_use events (per-harness parse; 0 for harnesses w/o a parser)
+	tools   int64 // tool_use events (per-harness parse; 0 for harnesses without a parser)
 	net     int64 // egress requests, from the proxy audit log
 	netSeen int32 // 1 once egress.log was readable (i.e. proxy mode) -> show net
 
@@ -181,11 +181,11 @@ func newProgress(out io.Writer, total, labelW int) *progress {
 			case <-p.ticker.C:
 				tick++
 				if tick%p.pollEvery == 0 {
-					p.refreshNet() // pricier file i/o -- only every netPollEvery
+					p.refreshNet()
 				}
 				p.mu.Lock()
 				for _, a := range p.active {
-					a.spin += a.spinRate // each at its own rate -> they slowly desync
+					a.spin += a.spinRate
 				}
 				p.redraw()
 				p.mu.Unlock()
@@ -200,7 +200,7 @@ func (p *progress) start(label string, stat *pairStat, egress string, showTools 
 	p.mu.Lock()
 	p.active = append(p.active, &inflight{
 		label: label, stat: stat, egress: egress, showTools: showTools,
-		spinRate: 0.9 + rand.Float64()*0.2, // ~+-10% so spinners drift apart
+		spinRate: 0.9 + rand.Float64()*0.2,
 	})
 	p.redraw()
 	p.mu.Unlock()
@@ -433,23 +433,14 @@ func useColor(w io.Writer) bool {
 	return isProgressTTY(w) && os.Getenv("NO_COLOR") == ""
 }
 
-// statTapMaxBuf caps how many bytes of an unterminated line statTap will
-// retain: a harness that emits one huge newline-less blob (or just corrupt
-// output) must not grow buf without bound. match the 8 MiB ceiling the
-// post-run summary scanners already allow a single line (claude's
-// stream-json lines carry base64 signatures) rather than invent a smaller
-// cap that could clip a legitimate one. past the cap, extra bytes are
-// dropped -- the retained (truncated) line then fails its per-harness json
-// scan and is silently skipped (same as any other malformed line), but the
-// eventual newline still counts as one "out" line, so the running total
-// stays accurate even though the tool/harness breakdown for that one line is lost.
+// statTapMaxBuf caps retained bytes per unterminated line, matching the 8 MiB
+// ceiling of the post-run summary scanners (claude stream-json lines carry
+// base64 signatures). bytes past the cap are dropped so the truncated line
+// skips parsing while its newline still increments the out count.
 const statTapMaxBuf = 8 * 1024 * 1024
 
-// statTap taps a pair's stdout: it splits the stream into lines (buffering across
-// writes), counts each as an "out" line, and runs the per-harness scanner on it. it
-// does not disturb the stdout.log written alongside via a MultiWriter. buf is
-// capped at statTapMaxBuf -- bytes past the cap are dropped, though the eventual
-// newline still counts as one out line.
+// statTap splits a pair's stdout into lines, counts each as an out line, and
+// feeds it to the per-harness scanner without disturbing stdout.log.
 type statTap struct {
 	stat *pairStat
 	scan func([]byte, *pairStat) // per-harness line parser; nil -> count lines only
@@ -536,7 +527,7 @@ type runSummary struct {
 	CacheReadTokens  int            `json:"cache_read_tokens,omitempty"`
 	CacheWriteTokens int            `json:"cache_write_tokens,omitempty"`
 	ReasoningTokens  int            `json:"reasoning_tokens,omitempty"` // the reasoning part of OutputTokens, where the log splits it out
-	PremiumRequests  int            `json:"premium_requests,omitempty"` // copilot's billing unit -- its cost analog
+	PremiumRequests  int            `json:"premium_requests,omitempty"` // copilot's billing unit -- its cost analogue
 	TTFTms           int            `json:"ttft_ms,omitempty"`
 	APIDurationMs    int            `json:"api_duration_ms,omitempty"`
 	IsError          bool           `json:"is_error,omitempty"`
@@ -576,7 +567,7 @@ func readLog(p *parse.Program, path string) (*parse.Result, error) {
 // one carriage return, for both), and may be as long as the tap holds.
 func logScanner(r io.Reader) *bufio.Scanner {
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), statTapMaxBuf+2) // lines carry base64 sigs -- allow big, and their \r\n
+	sc.Buffer(make([]byte, 0, 64*1024), statTapMaxBuf+2) // room for statTapMaxBuf plus \r\n
 	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
 		if i := bytes.IndexByte(data, '\n'); i >= 0 {
 			return i + 1, data[:i], nil

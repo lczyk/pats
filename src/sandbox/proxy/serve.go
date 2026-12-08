@@ -32,7 +32,7 @@ type Policy struct {
 	Deny         []RawEntry `yaml:"deny" json:"deny,omitempty"`
 	DenyResponse string     `yaml:"deny-response" json:"deny_response,omitempty"` // 403 (the default) | 404 | reset | timeout
 	// DenyMessage is the body of a 403 refusal: nil is DefaultDenyMessage,
-	// "" the bare refusal of pats before 1.3. Resolved fills a nil one in.
+	// "" the bare 403 Forbidden / egress denied refusal. Resolved fills a nil one in.
 	DenyMessage *string `yaml:"deny-message,omitempty" json:"deny_message,omitempty"`
 	// Harness lists the hosts pats merged in for the agent's harness. the
 	// methods posture never inspects them. pats sets it; pats.yaml cannot.
@@ -208,7 +208,7 @@ type Options struct {
 	Listen string // address to listen on, default :8080; unix:<path> for a socket
 	Policy Policy
 	// CACert and CAKey are the run CA, each a pem file path or the pem itself.
-	// required when the policy has url entries.
+	// required when Policy.NeedsCA() is true.
 	CACert, CAKey string
 	// Roots is the pem bundle upstream certificates verify against; nil means
 	// the process's system roots.

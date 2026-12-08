@@ -74,10 +74,10 @@ func Load(file string) (*Tables, error) {
 // machineTables are the tables a machine's file may hold: all of them.
 var machineTables = tableTypes
 
-// Overlay lays a machine's file over the defaults, entry by entry: an entry
-// named as a default changes it key by key, each key replaced whole and a
-// null unsetting it, and an entry with a new name is added. the two are laid
-// over as written, before anything is decoded. path names the file in errors.
+// Overlay lays a machine file over the defaults as raw yaml nodes before
+// decoding: an existing entry merges key by key (each key replaced whole,
+// absent keys kept, null unsets), and a new name is added. path names the
+// file in errors.
 func Overlay(over []byte, path string) (*Tables, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(over, &doc); err != nil {
@@ -181,9 +181,8 @@ func Overlay(over []byte, path string) (*Tables, error) {
 	return t, nil
 }
 
-// lay puts one entry over the table it belongs to: over the entry of its
-// name key by key, each key replaced whole and a null removing it, or as a
-// new entry, which it reports.
+// lay applies one entry to table using Overlay's merge rules and reports
+// whether it added a new entry.
 func lay(table, name, entry *yaml.Node) (added bool) {
 	old := mappingValue(table, name.Value)
 	if old == nil {
@@ -203,11 +202,8 @@ type Item struct {
 	Node *yaml.Node // a mapping
 }
 
-// Project lays a pats.yaml's harness items over the tables by the rule the
-// machine's file is laid over the defaults by: an item named as a harness
-// the machine has changes it key by key, and one with a new name is a
-// harness of its own. the tables are checked again as a whole. an error
-// names its entry as harnesses.<name>.
+// Project overlays pats.yaml harness items onto t using Overlay's merge rules
+// and re-validates the tables. errors name their entry as harnesses.<name>.
 func (t *Tables) Project(items []Item) error {
 	if len(items) == 0 {
 		return nil
@@ -409,8 +405,7 @@ func mappingValue(m *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-// setKey replaces key's whole value in a mapping, or with a null removes the
-// key: absent means keep, and a null means unset.
+// setKey replaces key's value in m, or removes key when val is null.
 func setKey(m, key, val *yaml.Node) {
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value != key.Value {

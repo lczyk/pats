@@ -21,8 +21,7 @@ import (
 // catalogue before any sandbox starts, so a typo'd, retired or tool-less model
 // is a load error rather than a sandbox per pair.
 
-// checkModels is the check Run makes; a var so tests that are not about it
-// skip the network.
+// checkModels is swappable in tests.
 var checkModels = checkOpenrouterModels
 
 // modelPrice is what the catalogue says a model's tokens cost, in us dollars
@@ -103,13 +102,11 @@ type openrouterModel struct {
 	} `json:"pricing"`
 }
 
-// checkOpenrouterModels checks each agent's model against the catalogue: it
-// exists, and takes tools. the caller passes the agents whose harness names
-// the catalogue (catalogueAgents). a model that fails is
-// the error; a catalogue that cannot be read is a warning, and the run goes
-// on. a cancelled ctx (ctrl-c) is never swallowed. it also hands back what
-// the catalogue says each agent's model costs, by agent name: what prices a
-// pair whose harness reports tokens and no cost.
+// checkOpenrouterModels checks each agent's model against the catalogue (it
+// exists and takes tools) and returns per-agent list prices for harnesses
+// that report tokens without cost. a failing model is an error; an
+// unreadable catalogue warns and lets the run proceed; a cancelled ctx is
+// returned as-is.
 func checkOpenrouterModels(ctx context.Context, agents []config.Agent, client *http.Client) (prices map[string]*modelPrice, warnings []string, err error) {
 	check := agents
 	if len(check) == 0 {

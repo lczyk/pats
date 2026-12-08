@@ -618,7 +618,6 @@ func (f *fakeDaemon) write(ctr, p, content string) {
 	}
 }
 
-// read reads a file out of a container.
 func (f *fakeDaemon) read(ctr, p string) (string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

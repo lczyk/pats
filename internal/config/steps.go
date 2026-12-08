@@ -9,9 +9,9 @@ import (
 	"github.com/lczyk/pats/src/sandbox"
 )
 
-// hostSteps are an item's steps that run on the host, or in its step
-// sandbox: a task's (and an agent scorer's) stage, prompt-cmd and collect,
-// a script scorer's score.
+// hostStepNames returns the names of the non-empty steps that run on the host
+// (or in a step sandbox): a task's or agent scorer's stage, prompt-cmd and
+// collect, and a script scorer's score.
 func hostStepNames(stage, promptCmd, collect, score string) []string {
 	var out []string
 	for _, s := range []struct{ name, script string }{

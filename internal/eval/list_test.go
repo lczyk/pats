@@ -12,9 +12,9 @@ import (
 	"github.com/lczyk/pats/internal/config"
 )
 
-// listTestConfig is parsed, not validated: it holds a bwrap sandbox and an
-// agent scorer, both rejected by Validate, so list output covers them. stock
-// names neither image nor build, the published pats sandbox.
+// listTestConfig parses a config without Validate so it needs no suites or
+// prompt files on disk, while still exercising bwrap, stock images, and agent
+// scorers in list output.
 func listTestConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse([]byte(`
@@ -62,7 +62,7 @@ func TestListSandboxes(t *testing.T) {
 	var out bytes.Buffer
 	require.NoError(t, ListSandboxes(listTestConfig(t), &out))
 	s := out.String()
-	for _, want := range []string{"proxy", "docker", "bare", "open", "ghcr.io/lczyk/pats/sandbox:"} { // docker = resolved driver, open = default egress
+	for _, want := range []string{"proxy", "docker", "bare", "open", "ghcr.io/lczyk/pats/sandbox:"} {
 		assert.ContainsString(t, s, want)
 	}
 }
@@ -71,8 +71,8 @@ func TestListScorers(t *testing.T) {
 	var out bytes.Buffer
 	require.NoError(t, ListScorers(listTestConfig(t), &out))
 	s := out.String()
-	assert.ContainsString(t, s, "exact.sh")      // file scorer -> its script
-	assert.ContainsString(t, s, "agent: claude") // agent scorer -> its judge
+	assert.ContainsString(t, s, "exact.sh")
+	assert.ContainsString(t, s, "agent: claude")
 }
 
 func TestListRuns(t *testing.T) {
@@ -97,13 +97,12 @@ func TestListRuns(t *testing.T) {
 	require.NoError(t, ListRuns(dir, &out))
 	s := out.String()
 	assert.ContainsString(t, s, "20260101-001")
-	assert.ContainsString(t, s, "2 ok")          // tally
-	assert.ContainsString(t, s, "0.50")          // scored
-	assert.ContainsString(t, s, "1 ok, 1 error") // mixed-status tally, ordered
+	assert.ContainsString(t, s, "2 ok")
+	assert.ContainsString(t, s, "0.50")
+	assert.ContainsString(t, s, "1 ok, 1 error")
 	assert.That(t, !strings.Contains(s, "0.90"), "an old scores.json is not read")
 }
 
-// no runs dir -> no error, empty-ish output.
 func TestListRunsEmpty(t *testing.T) {
 	var out bytes.Buffer
 	require.NoError(t, ListRuns(t.TempDir(), &out))

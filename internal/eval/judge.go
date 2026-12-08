@@ -243,8 +243,8 @@ func judgeSelection(cfg *config.Config, jo JudgeOptions, runDirs []string) (map[
 	return out, nil
 }
 
-// judgeSetup does for the judge agents what Run does for its agents, with
-// the same code: their pins, the model check, the credential preflight.
+// judgeSetup runs the pre-run checks for judge agents: image pins, model
+// catalogue lookup, dead-run sweep, and credential preflight.
 func judgeSetup(ctx context.Context, cfg *config.Config, ro Options, judgePairs []config.TestPair, judged []config.Scorer, lg logw) error {
 	warnUnboxed(cfg, judgePairs, lg)
 	// a judged scorer's own steps may run in a step sandbox, pinned with the

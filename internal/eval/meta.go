@@ -25,8 +25,8 @@ type egressRecord struct {
 	Requests int          `json:"requests"`
 	BytesIn  int64        `json:"bytes_in"`
 	BytesOut int64        `json:"bytes_out"`
-	// Enforced is whether nothing but the proxy could reach out: false under
-	// the host driver, where egress is advisory. nil on a pair from before.
+	// Enforced is whether egress was forced through the proxy: false under
+	// the host driver (advisory). nil in older metadata.
 	Enforced *bool `json:"enforced,omitempty"`
 	// KeysSubstituted counts the requests a key proxy put a real key in.
 	KeysSubstituted int `json:"keys_substituted,omitempty"`
@@ -47,7 +47,8 @@ type nestedRecord struct {
 	Reason        string  `json:"reason,omitempty"`
 }
 
-// MarshalJSON writes the shape of the record's kind.
+// MarshalJSON emits container records with asked/set only, and vm records
+// with probe verdicts (omitting set).
 func (n nestedRecord) MarshalJSON() ([]byte, error) {
 	if n.Asked == sandbox.NestedContainers {
 		return json.Marshal(struct {
@@ -131,7 +132,6 @@ func lap(d *float64) func() {
 	return func() { *d += time.Since(t0).Seconds() }
 }
 
-// rounded is t as metadata.json records it.
 func (t pairTimings) rounded() *pairTimings {
 	for _, f := range []*float64{&t.StageS, &t.StartS, &t.PrepareS, &t.SyncS, &t.CloseS, &t.CollectS, &t.GateS, &t.TotalS} {
 		*f = round2(*f)
@@ -156,21 +156,19 @@ type pairMeta struct {
 	Sandbox string `json:"sandbox"`
 	// Driver ran the pair; SandNotBoxed says it ran on the machine itself
 	// (the host driver), with no isolation.
-	Driver       string `json:"driver,omitempty"`
-	SandNotBoxed bool   `json:"sand_not_boxed,omitempty"`
-	Image        string `json:"image"`
-	Sudo         bool   `json:"sudo,omitempty"` // the agent could sudo (lxd)
-	// the lxd server and image the pair ran on.
-	LXD *lxdProvenance `json:"lxd,omitempty"`
-	// Steps is where the task's host steps ran, absent on the host.
-	Steps     *stepsRecord `json:"steps,omitempty"`
-	ExitCode  int          `json:"exit_code"`
-	DurationS float64      `json:"duration_s"`
-	Timings   *pairTimings `json:"timings,omitempty"` // nil on a pair from before
-	Status    string       `json:"status"`            // ok | nonzero | error
-	Error     string       `json:"error,omitempty"`
+	Driver       string         `json:"driver,omitempty"`
+	SandNotBoxed bool           `json:"sand_not_boxed,omitempty"`
+	Image        string         `json:"image"`
+	Sudo         bool           `json:"sudo,omitempty"` // the agent could sudo (lxd)
+	LXD          *lxdProvenance `json:"lxd,omitempty"`
+	Steps        *stepsRecord   `json:"steps,omitempty"` // where task steps ran; absent when on host
+	ExitCode     int            `json:"exit_code"`
+	DurationS    float64        `json:"duration_s"`
+	Timings      *pairTimings   `json:"timings,omitempty"` // nil in older metadata
+	Status       string         `json:"status"`            // ok | nonzero | timeout | budget | infra | error
+	Error        string         `json:"error,omitempty"`
 	// BudgetKind is the cap of the agent's budget that stopped the pair:
-	// cost, tokens, tools or time; "" when none did.
+	// cost, tokens, tools, turns, or time; "" when none did.
 	BudgetKind string `json:"budget_kind,omitempty"`
 	// Synced is whether the agent's files came home, so collect saw them; a
 	// pair from before the field has nil (see filesHome).
@@ -214,9 +212,8 @@ func (m *pairMeta) filesHome() bool {
 	return m.Status == "ok" || m.Status == "nonzero"
 }
 
-// egressAudit is a pair's egress.log folded into what the run reports: the
-// three refusal lists, each a unique target (the url when the proxy saw one,
-// else the host), and the traffic totals.
+// egressAudit folds a pair's egress.log into traffic totals and four unique
+// refusal lists (recording the url when available, else the host).
 type egressAudit struct {
 	Denied      []string // rule: default -- nobody anticipated it; the cheat signal
 	Blocked     []string // a policy refusal the agent triggered
@@ -370,8 +367,8 @@ func writeJSON(path string, v any) error {
 
 func round2(f float64) float64 { return float64(int(f*100+0.5)) / 100 }
 
-// maskedPolicy is a pair's policy as its metadata records it: a held key's
-// placeholder is the pair's own and worth nothing, but it is no record.
+// maskedPolicy returns a copy of p with per-pair key placeholders redacted
+// before writing to metadata.json.
 func maskedPolicy(p proxy.Policy) proxy.Policy {
 	if len(p.Keys) == 0 {
 		return p

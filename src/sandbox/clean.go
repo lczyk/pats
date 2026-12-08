@@ -72,9 +72,9 @@ type CleanEvent struct {
 	Action string `json:"action"` // remove | keep | leave | skip | warn
 	DryRun bool   `json:"dry_run"`
 	Place  string `json:"place"` // docker, lxd srv; host for temp dirs and leases
-	// Kind is a resource's (sandbox, network, acl, alias, image, marker,
-	// temp, lease, owner), or what a leave is about (live, unknown runs; the
-	// legacy cache dir).
+	// Kind is the resource kind (sandbox, network, acl, alias, image, marker,
+	// temp, lease, ident, owner, artefact, tree) or the category left behind
+	// (live, unknown, legacy).
 	Kind  string `json:"kind,omitempty"`
 	Name  string `json:"name,omitempty"`
 	Label string `json:"label,omitempty"` // Name as the text says it, when that differs
@@ -158,7 +158,6 @@ func Clean(ctx context.Context, d Driver, o CleanOptions) (map[string]bool, erro
 	return defaultProcess.clean(ctx, d, o)
 }
 
-// verdict is what clean makes of a run.
 type verdict int
 
 const (
@@ -167,7 +166,6 @@ const (
 	unknown
 )
 
-// judge is a run's verdict, and why.
 func (p *process) judge(r RunRecord, now time.Time) (verdict, string) {
 	stale := now.Add(-p.t.leaseStale)
 	young := func() bool {
@@ -776,9 +774,9 @@ func (p *process) sweepTemps(root string, o CleanOptions, olderThan time.Duratio
 	return errs, nil
 }
 
-// tempAlive is the run a temp dir's owner file names, and whether that run
-// is alive (judge). an owner
-// file of a pats before leases holds a pid, judged by that alone.
+// tempAlive returns the run token from a temp dir's owner file and whether
+// that run is alive. owner files from older pats releases hold a raw pid and
+// are judged by process existence alone.
 func (p *process) tempAlive(dir string, now time.Time) (token string, live bool) {
 	b, err := os.ReadFile(dir + ownerSuffix)
 	if err != nil {

@@ -241,7 +241,7 @@ func (f *fakeServer) parse(args []string) (fakeArgs, error) {
 	return a, nil
 }
 
-// lxcRef splits remote:name; an image server's ref keeps its remote.
+// lxcRef splits remote:name into its remote and name.
 func lxcRef(ref string) (remote, name string) {
 	if i := strings.Index(ref, ":"); i >= 0 {
 		return ref[:i], ref[i+1:]

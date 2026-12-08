@@ -70,7 +70,6 @@ func (s *buildSteps) parse(line string) {
 	s.progress(step)
 }
 
-// start runs the heartbeat until done.
 func (s *buildSteps) start() (done func()) {
 	s.mu.Lock()
 	s.since, s.said = s.now(), s.now()

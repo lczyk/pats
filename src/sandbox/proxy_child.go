@@ -19,9 +19,9 @@ type proxyChild struct {
 	done  chan struct{} // closed once it has exited
 	audit *os.File
 	addr  string // what it listens on, from its listening line
-	// forwarder is the static pats bwrap binds into a sandbox, beside it.
+	// forwarder is the static pats binary bwrap binds into a sandbox.
 	forwarder string
-	// how long stop waits between asking and killing, on whose clock.
+
 	clock clock
 	grace time.Duration
 }
@@ -101,7 +101,6 @@ func startProxyChild(ctx context.Context, p *process, exe string, env map[string
 	return pc, nil
 }
 
-// stop ends the proxy's group, gracefully first, and reaps it.
 func (pc *proxyChild) stop() {
 	_ = syscall.Kill(-pc.cmd.Process.Pid, syscall.SIGTERM)
 	select {

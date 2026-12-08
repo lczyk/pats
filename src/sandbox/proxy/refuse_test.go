@@ -121,8 +121,8 @@ func TestRefusalMessageSet(t *testing.T) {
 	assert.Equal(t, got, forbidHead(10)+"no acc\u00e8s\n")
 }
 
-// an empty deny-message is the refusal as it was: net/http's own 403, which
-// keeps the connection for the next request.
+// an empty deny-message sends net/http's bare 403, which keeps the
+// connection for the next request.
 func TestRefusalMessageEmpty(t *testing.T) {
 	none := ""
 	srv := httptest.NewServer(&Proxy{Rule: mustRule(t, false, nil, nil), DenyMessage: &none})

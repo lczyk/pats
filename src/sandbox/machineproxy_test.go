@@ -30,8 +30,6 @@ func machine(t *testing.T, upstream string, trust []byte) *MachineProxy {
 	return &MachineProxy{Chain: c, Trust: trust}
 }
 
-// execEnv is the env of the running exec of argv0 in inst, from a fake's
-// execs; the caller holds no lock.
 func execEnv(execs func() map[*fakeExec]bool, inst string) map[string]string {
 	for x := range execs() {
 		if x.inst == inst {

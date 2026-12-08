@@ -7,8 +7,6 @@ import (
 	"github.com/lczyk/assert"
 )
 
-// a build log's step and warning lines reach the run's output as they
-// complete, however the writes split them; the log keeps every byte.
 func TestStepLog(t *testing.T) {
 	var all bytes.Buffer
 	var steps, warns []string

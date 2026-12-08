@@ -71,8 +71,8 @@ func Init(cfg *config.Config, opts InitOptions) error {
 		}
 		sbs[i].ImageCache = cache
 	}
-	// a run reads its pins once and starts each pair from them: init in the
-	// same project waits for no run, so it may not remove an image one uses.
+	// lock the project dir so init cannot race an active run or remove an
+	// image that a running pair depends on.
 	unlockDir, err := lockConfigDir(opts.ConfigDir)
 	if err != nil {
 		return err
@@ -115,11 +115,9 @@ func Init(cfg *config.Config, opts InitOptions) error {
 	for _, sb := range cfg.Sandboxes {
 		keep[sb.Name] = true
 	}
-	// another project's init may remove an image this one found or made
-	// before it is pinned; under the lock, what is still there is pinned
-	// and what is gone is a failure to rerun.
-	// without the lock the check below races another init's removal, and an
-	// unregistered project's pins are invisible to the next one's.
+	// hold the machine lock across registration, pin updates, and cleanup so
+	// concurrent inits in other projects cannot remove images we just built
+	// or miss this project's pins.
 	unlock, err := machineLock(ctx)
 	if err != nil {
 		return fmt.Errorf("cannot take %s.lock: %w; nothing pinned", projectsFile(), err)
@@ -154,10 +152,9 @@ func Init(cfg *config.Config, opts InitOptions) error {
 	if err != nil {
 		return err
 	}
-	// removal only once the pins that stop needing those images are on
-	// disk: a failed write leaves the old pins and their images both there.
-	// a failed write after a removal leaves listed an image that is gone,
-	// which the next init drops.
+	// remove superseded images only after the new pins are written: a failed
+	// write before removal leaves old pins and images intact, while a failure
+	// after removal leaves only stale entries for the next init to drop.
 	err = updatePins(opts.ConfigDir, func(f *pinFile) error {
 		removeSuperseded(ctx, f, opts.ConfigDir, projects, opts.Now, lg)
 		return nil
@@ -171,9 +168,8 @@ func Init(cfg *config.Config, opts InitOptions) error {
 	return nil
 }
 
-// imageCacheDir is init's image cache as the drivers take it: absolute, and
-// "" with a warning when it is no directory init can read, so init goes on
-// as with no flag.
+// imageCacheDir resolves dir to an absolute readable directory, or logs a
+// warning and returns "" so init continues without the cache.
 func imageCacheDir(dir string, lg logw) string {
 	if dir == "" {
 		return ""
@@ -239,8 +235,8 @@ func initSandboxes(cfg *config.Config, opts InitOptions) ([]config.Sandbox, erro
 	return out, nil
 }
 
-// judgePairsOf is a pair for each judge agent an agent scorer of the
-// suites names: what a judge's sandbox is used by.
+// judgePairsOf returns a synthetic TestPair for each distinct judge agent
+// referenced by agent scorers in suites, so their sandboxes are included.
 func judgePairsOf(cfg *config.Config, suites []string) ([]config.TestPair, error) {
 	sps, err := cfg.ExpandScorePairs(suites...)
 	if err != nil {
@@ -273,10 +269,9 @@ func initWhat(sb config.Sandbox, configDir string, placing bool) string {
 	return "building images (log: " + relToCwd(initLogPath(configDir, sb.Name)) + ")"
 }
 
-// initSandbox makes one sandbox's images and returns its pin. clis are the
-// ones its agents run and pins what each is pinned at: an image pats
-// composes gets each placed in it, and every image is asked for each and has
-// to have it.
+// initSandbox builds or pulls a sandbox's images and returns its target key
+// and pin entry. clis are placed into composed images and verified on PATH
+// for every image.
 func initSandbox(ctx context.Context, sb config.Sandbox, clis []string, pins map[string]*machine.CLI, ro Options, opts InitOptions) (string, *pinEntry, error) {
 	h, err := hostFor(sb)
 	if err != nil {
@@ -303,8 +298,8 @@ func initSandbox(ctx context.Context, sb config.Sandbox, clis []string, pins map
 		err = initContainer(ctx, sb, clis, pins, ro, opts, h, e)
 	}
 	if err == nil {
-		// where the trees sit beside the image, a session of the two is
-		// what an agent runs in, and what is asked.
+		// for hosts that layer harness trees alongside the image (e.g. bwrap),
+		// stamp versions inside the combined view that agents actually run.
 		if th, ok := h.(sandbox.TreeHost); ok && len(e.Harnesses) > 0 {
 			e.Components, err = th.StampsOver(ctx, e.Image.ID, treeIDs(e), clis)
 		} else {
@@ -312,8 +307,8 @@ func initSandbox(ctx context.Context, sb config.Sandbox, clis []string, pins map
 		}
 	}
 	if err == nil {
-		// an image: or a build: brings its own clis, and a provision can
-		// remove one: either way the image is what says.
+		// verify every required cli is present on PATH regardless of whether
+		// it came from image:, build:, provision, or placed harnesses.
 		var lacks []string
 		for _, c := range clis {
 			if _, ok := e.Components[c]; !ok {
@@ -330,9 +325,8 @@ func initSandbox(ctx context.Context, sb config.Sandbox, clis []string, pins map
 	return t.Key, e, err
 }
 
-// initContainer makes a docker or podman sandbox's image and proxy: built
-// from build: or base / provision, else pulled when absent (always, with
-// --force).
+// initContainer builds or pulls the image and egress proxy for non-lxd
+// sandboxes (docker, podman, bwrap).
 func initContainer(ctx context.Context, sb config.Sandbox, clis []string, pins map[string]*machine.CLI, ro Options, opts InitOptions, h builder, e *pinEntry) error {
 	lg := logw{ro.Out, ro.Color, ro.Verbose}
 	logPath := initLogPath(ro.ConfigDir, sb.Name)
@@ -345,7 +339,6 @@ func initContainer(ctx context.Context, sb config.Sandbox, clis []string, pins m
 	}
 	defer logF.Close()
 	log := ro.buildLog(logF)
-	// a failure's error carries the log's tail; the whole log stays.
 	fail := func(err error) error {
 		return fmt.Errorf("%w\n(full log: %s)", err, relToCwd(logPath))
 	}
@@ -473,10 +466,9 @@ func initContainer(ctx context.Context, sb config.Sandbox, clis []string, pins m
 	return nil
 }
 
-// placeIn readies what init places in a sandbox's image: the place is asked
-// the arch of an image on base, each cli's artefact for it is fetched into
-// the cache, checked, and the pin records the arch, what is placed and the
-// input a run compares.
+// placeIn queries the target arch for base, fetches and verifies each cli's
+// artefact into the cache, and records the arch, placed trees, and harness
+// input digest on e.
 func placeIn(ctx context.Context, sb config.Sandbox, base string, clis []string, pins map[string]*machine.CLI, lg logw, h builder, e *pinEntry) ([]sandbox.Placed, error) {
 	arch, err := h.Arch(ctx, base)
 	if err != nil {
@@ -503,8 +495,6 @@ type pullFunc func(ctx context.Context, ref string, force bool, log io.Writer) (
 // even a published pats image, may be the user's (a local `make images`
 // build).
 func ensurePulled(ctx context.Context, h puller, ref string, force bool, lg logw, log io.Writer, pull pullFunc) (pinImage, error) {
-	// what the daemon held before: an image a pull lands on that was
-	// already there, tagged or not, is not pats's.
 	had, err := h.Images(ctx)
 	if err != nil {
 		return pinImage{}, err
@@ -570,10 +560,9 @@ func initLXD(ctx context.Context, sb config.Sandbox, clis []string, pins map[str
 	return nil
 }
 
-// usePins points each sandbox the pairs use, and the extra ones (scorers'
-// step sandboxes), at its pinned images, and stops the run, naming the init
-// that fixes it, when one is not pinned for where the run would start it, or
-// its image is gone.
+// usePins resolves each sandbox needed by pairs (plus extra, e.g. scorer step
+// sandboxes) to its pinned image and proxy. returns an error naming the pats
+// init command to run if any required pin or image is missing.
 func usePins(ctx context.Context, cfg *config.Config, opts Options, pairs []config.TestPair, extra map[string]bool) ([]upstreamCheck, error) {
 	pins, err := readPins(opts.ConfigDir)
 	if err != nil {
@@ -678,8 +667,7 @@ func usePins(ctx context.Context, cfg *config.Config, opts Options, pairs []conf
 	return nil, fmt.Errorf("images missing for %d sandbox(es):\n%s\nrun `%s` first", len(missing), strings.Join(reasons, "\n"), cmd)
 }
 
-// missingTree is a tree e records that its host, when it keeps trees beside
-// its images, no longer has.
+// missingTree returns the first pinned harness tree absent from h, if h is a TreeHost.
 func missingTree(h imageHost, e *pinEntry) (id string, ok bool) {
 	if th, is := h.(sandbox.TreeHost); is {
 		return th.MissingTree(treeIDs(e))
@@ -687,8 +675,7 @@ func missingTree(h imageHost, e *pinEntry) (id string, ok bool) {
 	return "", false
 }
 
-// missingImage is an image e pins that its host no longer has, "" when
-// it has them all.
+// missingImage returns the first pinned image id absent from h, or "" if all exist.
 func missingImage(ctx context.Context, h imageHost, e *pinEntry) string {
 	for _, im := range e.images() {
 		if !present(ctx, h, im.ID) {
@@ -698,7 +685,6 @@ func missingImage(ctx context.Context, h imageHost, e *pinEntry) string {
 	return ""
 }
 
-// present says whether h holds image ref.
 func present(ctx context.Context, h imageHost, ref string) bool {
 	_, err := h.Resolve(ctx, ref)
 	return err == nil
@@ -737,12 +723,9 @@ func hostComponents(ctx context.Context, sb config.Sandbox, clis []string, pins 
 	return comps, nil
 }
 
-// sandboxPins is the clis a sandbox's agents run, by name: those of every
-// agent in the config that resolves to it, a judge among them, whatever a
-// command selects, so an init or a run of part of the matrix sees the same
-// image. each is its entry as the agent's harness resolves it, a project's
-// own pin over the machine's; the config's load holds that two harnesses of
-// one sandbox agree on it. a harness with no cli adds none.
+// sandboxPins returns the clis used by all agents in cfg resolving to sandbox
+// name (including judges), regardless of command filters so partial runs share
+// the same image. harnesses without a cli are omitted.
 func sandboxPins(cfg *config.Config, name string) map[string]*machine.CLI {
 	out := map[string]*machine.CLI{}
 	for _, a := range cfg.Agents {
@@ -754,7 +737,7 @@ func sandboxPins(cfg *config.Config, name string) map[string]*machine.CLI {
 	return out
 }
 
-// sandboxCLIs is the names of sandboxPins, sorted.
+// sandboxCLIs returns the sorted cli names from sandboxPins.
 func sandboxCLIs(cfg *config.Config, name string) []string {
 	pins := sandboxPins(cfg, name)
 	out := make([]string, 0, len(pins))
@@ -765,9 +748,8 @@ func sandboxCLIs(cfg *config.Config, name string) []string {
 	return out
 }
 
-// missingCLIs is the clis the selected pairs' agents run in sandbox name
-// that its image's stamps lack: an agent added since the image was made,
-// on a harness new to it.
+// missingCLIs returns clis needed by pairs in sandbox name that are absent
+// from components (e.g. a harness added since the image was built).
 func missingCLIs(cfg *config.Config, pairs []config.TestPair, name string, components map[string]string) []string {
 	agents := index(cfg.Agents, func(a config.Agent) string { return a.Name })
 	seen := map[string]bool{}

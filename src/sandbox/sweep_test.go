@@ -14,7 +14,6 @@ import (
 	"github.com/lczyk/assert/require"
 )
 
-// deadPid is a pid that was a process and is gone.
 func deadPid(t *testing.T) int {
 	t.Helper()
 	c := exec.Command("true")
@@ -214,5 +213,4 @@ func TestSweepNeedsBoth(t *testing.T) {
 	assert.Equal(t, len(d.removed), 0)
 }
 
-// two run tokens for the fakes.
 var runA, runB = strings.Repeat("a", 12), strings.Repeat("b", 12)

@@ -1,87 +1,64 @@
 # cache dir
 
-status: implemented.
+pats stores all per-user machine state under a single root on every operating system.
 
-## problem
+## location and layout
 
-pats keeps machine-wide state in two roots, and on macos they are different directories:
+`sandbox.CacheDir()` (`src/sandbox/cachedir.go`) resolves to `$XDG_CACHE_HOME/pats` when `XDG_CACHE_HOME` is set and
+absolute, and `~/.cache/pats` otherwise. a relative `XDG_CACHE_HOME` is ignored, per the xdg specification. pats does
+not use `os.UserCacheDir()` for the active root so macos and linux share one location (`~/.cache/pats`) rather than
+splitting state across `~/Library/Caches/pats` and `~/.cache/pats`.
 
-- `os.UserCacheDir()/pats` (`src/sandbox/tmp.go` `TempRoot`, `lease.go` `cacheDir`): the temp root `tmp/` with each
-  dir's `.owner` file, the `run-<token>.lease` files, and the client id with its `client-id.lock`. on macos that is
-  `~/Library/Caches/pats`, on linux `$XDG_CACHE_HOME/pats` or `~/.cache/pats`.
-- a hardcoded `$XDG_CACHE_HOME` or `~/.cache` (`internal/eval/remove.go` `projectsFile`): the projects registry
-  `projects` and the machine lock `projects.lock`.
+the cache root holds:
 
-so on a mac half of pats's state is in `~/Library/Caches/pats` and half in `~/.cache/pats`, the docs name
-`~/.cache/pats` for both, and a user looking for leftovers finds half of them.
+- `tmp/`: temporary directories (`TempRoot()`) and their sibling `<dir>.owner` files (`src/sandbox/tmp.go`).
+- `run-<token>.lease` and `run-<token>.ident`: per-run host lease and identity files (`src/sandbox/lease.go`,
+  `src/sandbox/ident.go`).
+- `client-id` and `client-id.lock`: random 16-hex client id used in `pats.owner=<host>/<uid>/<client>` labels
+  (`src/sandbox/clientid.go`).
+- `projects` and `projects.lock`: init's projects registry and the machine lock (`internal/eval/remove.go`).
+- `harness/` and `bwrap/`: fetched harness artefacts (`docs/spec/harness-images.md`) and bwrap store trees
+  (`docs/spec/bwrap.md`).
 
-## proposal
+keeping the cache under `$HOME` is required for bind mounts: docker desktop, podman machine, and the docker snap's
+daemon share `$HOME` with their vm or mount namespace, whereas host `/tmp` is not visible to confined daemons. if
+`XDG_CACHE_HOME` points outside `$HOME`, confined daemons hit the same mount-namespace limit. paths opened directly by
+the docker snap's cli (which cannot see hidden top-level entries under `$HOME`) use a separate cli root
+(`docs/spec/docker-snap-paths.md`).
 
-- **one root, every os.** `sandbox.CacheDir()` is `$XDG_CACHE_HOME/pats` when `XDG_CACHE_HOME` is set and absolute,
-  else `~/.cache/pats`. a relative `XDG_CACHE_HOME` is ignored, as the xdg spec says. `TempRoot`, `cacheDir` and
-  `projectsFile` all derive from it, and `os.UserCacheDir` is only used to find the legacy root.
-- it stays under `$HOME`, which the bind mounts need: docker desktop and podman machine share `$HOME` with their vm,
-  and the docker snap's daemon sees `$HOME` only. the `XDG_CACHE_HOME`-outside-`$HOME` caveat in `tmp.go` stays.
-  the docker snap's cli sees less, no hidden dir at the home's top and so not the cache: what it opens itself is
-  kept elsewhere (`docker-snap-paths.md`).
-- **the legacy root** is what `os.UserCacheDir()/pats` resolves to. it exists only when that call succeeds (on linux
-  it fails for a relative `XDG_CACHE_HOME`: no legacy root then) and it is a different directory from the new root,
-  compared after resolving symlinks: on linux the two are one, and so are they on a mac with
-  `XDG_CACHE_HOME=~/Library/Caches`. with no legacy root, nothing below applies.
-- **a relative `XDG_CACHE_HOME` today** puts the projects registry and the machine lock under the cwd, so each
-  directory had its own. the new root takes `~/.cache/pats` for them instead. a registry under a relative path is
-  not migrated: the next `pats init` of each project registers it again, and until then init's removal of
-  superseded container images misses that project's pins. the release notes say to rerun `pats init` once if
-  `XDG_CACHE_HOME` was relative.
+## legacy cache root
 
-## versions side by side
+`sandbox.LegacyCacheDir()` returns `os.UserCacheDir()/pats` when that call succeeds and resolves (after following
+symlinks) to a different directory from `CacheDir()` -- for example `~/Library/Caches/pats` on macos when
+`XDG_CACHE_HOME` does not point there. on linux (or on macos with `XDG_CACHE_HOME=~/Library/Caches`), both resolve to
+the same path and there is no legacy root.
 
-an older pats keeps using the legacy root, and may run on the same machine as a new one. the new pats reads what an
-old one writes. the reverse does not hold: an old `pats clean` finds no lease for a new run (the lease is in the new
-root), judges it by age, and can take a live new run that has been going for over ten minutes. so:
+when a legacy root exists, pats reads from it to remain compatible with runs started by older binaries, and never
+writes to it:
 
-- **the rule**: after upgrading, do not run an old `pats clean` while a new pats runs. the release notes say so, and
-  say to upgrade every pats on a machine together. a new pats does not write leases into the legacy root to cover for
-  old cleaners: that is a second lease to renew for every run, for as long as anyone keeps an old binary.
+- **client id migration:** `loadClientID` (`src/sandbox/clientid.go`) takes `client-id.lock` in the active root; if
+  the active root lacks a valid id and the legacy root has one, it writes the legacy id into the active root via a
+  temp file and hard link before returning it. the owner label therefore stays stable across upgrades.
+- **read-only clean lookup:** `pats clean` determines ownership via `knownOwner()` (`src/sandbox/cachedir.go`), which
+  reads `client-id` from the active root and then the legacy root under a shared lock without creating or repairing
+  either file. with no valid id in either root, runs are judged as foreign (unknown). runs and `pats init` continue to
+  use `loadClientID`.
+- **leases:** `leaseFound` and `readLease` (`src/sandbox/lease.go`) check the active root first, then the legacy root.
+  when `pats clean` finishes removing a non-held run's resources, it removes the lease (and its identity file) from
+  whichever root held it.
+- **temp sweep:** `CleanTemp` (`src/sandbox/clean.go`) sweeps the legacy root alongside the active root under the same
+  rules (`--older-than`, `-a`, `-f`), reporting full paths. it never deletes the legacy `client-id`, `client-id.lock`,
+  or the legacy root itself because an older binary could still hold the lock or write to it. once only those files
+  and an empty `tmp/` remain, `pats clean` prints:
+  `left legacy cache dir <path>: it holds only an old client id; remove it once no older pats is installed`.
 
-what the new pats does with the legacy root:
+## limits
 
-- **client id.** `loadClientID` takes the new root's `client-id.lock`, and when the new root has no valid client id
-  and the legacy root has one, publishes the legacy id in the new root (same validation, same atomic write) before
-  returning it. every reader of the client id goes through `loadClientID`, so a clean judging runs sees the migrated
-  id as a run does. the owner label (`pats.owner=<host>/<uid>/<client>`) then stays the same across the upgrade, and
-  runs an old binary started are judged as this client's, not another machine's.
-- **leases.** `readLease` looks in the new root, then the legacy root, and returns the path it read. a container run
-  started by an old binary has its lease in the legacy root, and a clean looking only in the new root would judge it
-  by age and take it while live. when the run sweep removes a run, it removes the lease at the path it was read
-  from, in either root, under the same rules as now (only once every resource is gone; a dry run says it would).
-- **the sweep.** `pats clean` runs `CleanTemp` over the legacy root as well as the new one, with the same rules and
-  the same `-a` and `-f`. the run sweep's `listed` set applies to both, so a run's legacy lease is the run sweep's,
-  as a new one is. the events carry full paths, so the output shows which root a line is about.
-- **the legacy root stays.** clean never removes the legacy client id, its lock or the root: an old binary may hold
-  the lock or be about to write the id, and removing them safely would need its cooperation. when the legacy root
-  holds nothing but those and an empty `tmp/`, clean says so once: `left legacy cache dir ~/Library/Caches/pats: it
-  holds only an old client id; remove it once no older pats is installed`. the legacy root is looked at on every clean.
-- **clean reads identity, never writes it.** judging a run calls `p.owner()`, which today goes through
-  `loadClientID` and may publish a fresh id. clean, dry run or not, uses a read-only lookup instead: the new root's
-  id, else the legacy root's, else none, with no writes and no repair of a malformed file. a run with no id to
-  compare is judged as another machine's (unknown). runs and init, which make resources, keep `loadClientID` and
-  its migration.
-
-## not doing
-
-- **no move of live state.** temp dirs and leases are not moved between roots: a live run holds open paths and bind
-  mounts into them.
-- **no legacy writes.** see "versions side by side".
-
-## tests
-
-- `CacheDir` with an absolute, a relative and no `XDG_CACHE_HOME`.
-- the legacy root is none when it resolves to the new root (a symlink, and the `~/Library/Caches` case).
-- client id migrated once under the lock, kept when the new root has a valid one, a malformed legacy id ignored.
-- `judge` reads a fresh legacy lease and calls the run alive; the run sweep removes a dead run's legacy lease, and
-  keeps it when a resource removal failed.
-- `CleanTemp` over the legacy root removes a dead run's dir and keeps a live one's; once only the client id files are
-  left it says so and removes nothing; a dry run reports the same events and removes nothing.
-- clean writes no client id in either root, with or without `-n`; a relative `XDG_CACHE_HOME` on linux has no legacy
-  root and clean and runs use `~/.cache/pats`.
+- **side-by-side binaries:** do not run an older pats binary's `pats clean` while a newer pats is running. the older
+  binary looks only in the legacy root, finds no lease for the new run, and can judge a live run dead by age. live
+  temp dirs and leases are never moved between roots because running sandboxes hold open paths and bind mounts.
+- **relative `XDG_CACHE_HOME`:** older pats versions wrote the projects registry and machine lock under a relative
+  `XDG_CACHE_HOME` (per working directory). `CacheDir()` ignores relative `XDG_CACHE_HOME` and uses `~/.cache/pats`
+  instead, and registries under relative paths are not migrated. until `pats init` is re-run in each affected project
+  to re-register it in `~/.cache/pats/projects`, superseded container image cleanup (`pats init` in another project)
+  misses that project's pins and may remove shared images it still uses.

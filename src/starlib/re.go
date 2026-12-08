@@ -1,5 +1,5 @@
-// Package starlib holds what pats hands the starlark it runs: a harness's
-// parse script, an egress or cache entry's when and key.
+// Package starlib holds the starlark runtime pats shares across scripts:
+// harness parse scripts and egress `when` predicates.
 package starlib
 
 import (

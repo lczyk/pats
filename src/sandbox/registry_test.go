@@ -52,7 +52,6 @@ func (r *fakeRegistry) desc(d string) map[string]any {
 	return map[string]any{"digest": d, "mediaType": r.types[d], "size": len(r.blobs[d])}
 }
 
-// layer is a gzipped tar of files.
 func layer(t *testing.T, files map[string]string) []byte {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)

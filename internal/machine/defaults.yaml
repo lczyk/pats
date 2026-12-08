@@ -1,4 +1,4 @@
-# what this pats knows about the harnesses it ships: docs/spec/machine-file.md.
+# built-in clis and harnesses (docs/spec/machine-file.md).
 
 clis:
   claude:
@@ -70,24 +70,22 @@ clis:
 harnesses:
   claude-cli-keyless:
     cli: claude
-    # stream-json with partial messages gives events as they happen. plain
-    # --print buffers to exit.
+    # stream-json with partial messages streams live; plain --print buffers until exit.
     run: >-
       claude --print --output-format stream-json --verbose --include-partial-messages
       ${PATS_EFFORT:+--effort "$PATS_EFFORT"} --model "$PATS_MODEL"
       --permission-mode bypassPermissions "$(cat "$PATS_PROMPT_FILE")"
     egress:
       allow:
-        - .anthropic.com   # inference
-        - .claude.com      # oauth token refresh, a 401 mid-run without it
+        - .anthropic.com
+        - .claude.com      # oauth token refresh (401 mid-run without it)
     auth-env: [ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN]
     login: true
     pass-env: [ANTHROPIC_BASE_URL]
     auth-hint: >-
       a claude token env (CLAUDE_CODE_OAUTH_TOKEN) or ~/.claude/.credentials.json
       (or PATS_CLAUDE_AUTH_PATH)
-    # tools are the tool_use blocks of each assistant turn. the totals come on
-    # the result event, and a later result restates them.
+    # result events report cumulative totals; a later result restates them.
     parse: |
       ev = json.decode(line, default = None)
       if type(ev) != "dict":
@@ -117,24 +115,20 @@ harnesses:
 
   codex-cli-keyless:
     cli: codex
-    # pats is the outer sandbox, so codex's own approvals and sandbox are off.
-    # the prompt comes on stdin, so shell quoting never changes it.
+    # prompt on stdin avoids shell quoting; inner sandbox/approvals off inside pats.
     run: >-
       codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check
       --dangerously-bypass-approvals-and-sandbox --model "$PATS_MODEL"
       ${PATS_EFFORT:+-c model_reasoning_effort="$PATS_EFFORT"} - < "$PATS_PROMPT_FILE"
-    # api.github.com and raw.githubusercontent.com are left out on purpose:
-    # an update probe and a banner, and the run works without them.
+    # api.github.com and raw.githubusercontent.com omitted: update/banner probes only.
     egress:
       allow:
         - .openai.com    # oauth token refresh and api endpoints
         - .chatgpt.com   # chatgpt-account inference
-    # no auth-env on purpose. codex reads CODEX_API_KEY and OPENAI_API_KEY
-    # when set, and withholding them is what keeps this harness keyless.
+    # no auth-env: withholding CODEX_API_KEY/OPENAI_API_KEY keeps this harness keyless.
     login: true
     auth-hint: ~/.codex/auth.json (file-based codex login, or PATS_CODEX_AUTH_PATH)
-    # no turns: `codex exec` is one turn by construction. no cost_usd: a
-    # chatgpt-account run has no price.
+    # no turns (codex exec is single-turn) and no cost_usd (subscription billing).
     parse: |
       TOOLS = ["command_execution", "file_change", "web_search"]
 
@@ -176,15 +170,13 @@ harnesses:
       ${PATS_EFFORT:+--effort "$PATS_EFFORT"}
     egress:
       allow:
-        - .github.com          # auth and the copilot token exchange
-        - .githubcopilot.com   # inference
-    # only the copilot variable. GH_TOKEN and GITHUB_TOKEN are ambient in many
-    # shells and usually lack the copilot permission.
+        - .github.com          # auth and copilot token exchange
+        - .githubcopilot.com
+    # omit ambient GH_TOKEN/GITHUB_TOKEN, which usually lack copilot scope.
     auth-env: [COPILOT_GITHUB_TOKEN]
     auth-hint: >-
       COPILOT_GITHUB_TOKEN (macos: security find-generic-password -s copilot-cli -w; or gh auth token)
-    # the stream has no input or cache counts and no price: a run is billed in
-    # premium requests.
+    # stream has no input/cache counts or usd price (billed in premium requests).
     parse: |
       ev = json.decode(line, default = None)
       if type(ev) != "dict":
@@ -212,27 +204,22 @@ harnesses:
 
   opencode-openrouter:
     cli: opencode
-    # the openrouter/ prefix is added here, so a config's model stays
-    # e.g. openai/gpt-4o-mini.
     run: >-
       opencode run --model "openrouter/$PATS_MODEL" --dangerously-skip-permissions
       --format json --thinking ${PATS_EFFORT:+--variant "$PATS_EFFORT"}
       "$(cat "$PATS_PROMPT_FILE")"
     egress:
       allow:
-        - openrouter.ai        # inference
+        - openrouter.ai
         - models.dev           # model catalogue
         - models.opencode.ai   # model catalogue, newer releases
         - registry.npmjs.org   # runtime plugin fetch
     auth-env: [OPENROUTER_API_KEY]
-    # where a key proxy spends the key: what opencode 1.19.5 was recorded
-    # sending it with (docs/spec/key-proxy.md, "recorded").
+    # key-proxy endpoint recorded on opencode 1.19.5; recheck on upgrade (docs/spec/key-proxy.md).
     auth-bind:
       OPENROUTER_API_KEY: [POST openrouter.ai/api/v1/chat/completions]
     models: openrouter
-    # usage is per step, so the totals add up over step_finish. the reply is
-    # the text of the last step: a step that ended stays the reply until a
-    # later one says something.
+    # per-step usage sums over step_finish; reply is the last non-empty step's text.
     parse: |
       ev = json.decode(line, default = None)
       if type(ev) != "dict":
@@ -266,27 +253,23 @@ harnesses:
 
   pi-openrouter:
     cli: pi
-    # pats is the outer sandbox, so the workspace's own pi files are trusted.
-    # PI_OFFLINE keeps pi off every host but the provider's.
+    # PI_OFFLINE restricts pi to the provider host.
     run: >-
       PI_OFFLINE=1 pi --print --mode json --no-session --approve --provider openrouter
       --model "$PATS_MODEL" ${PATS_EFFORT:+--thinking "$PATS_EFFORT"}
       -- "$(cat "$PATS_PROMPT_FILE")"
     egress:
       allow:
-        - openrouter.ai   # inference
+        - openrouter.ai
     auth-env: [OPENROUTER_API_KEY]
-    # what pi 1.5.2 was recorded sending the key with: a bearer token to chat
-    # completions, and x-api-key to the anthropic route, which the
-    # anthropic/* models of its catalogue take.
+    # recorded on pi 1.5.2 (recheck on upgrade): chat completions takes bearer;
+    # anthropic/* models hit /messages with X-Api-Key.
     auth-bind:
       OPENROUTER_API_KEY:
         - POST openrouter.ai/api/v1/chat/completions
         - {match: POST openrouter.ai/api/v1/messages, header: X-Api-Key}
     models: openrouter
-    # usage and the stop reason come on each assistant message as it ends. pi
-    # exits 0 on a failed reply, so the stop reason is the one sign of it, and
-    # the last message's decides: a retry that worked is no error.
+    # pi exits 0 on failed replies, so the last assistant message's stopReason decides error status.
     parse: |
       ev = json.decode(line, default = None)
       if type(ev) != "dict":

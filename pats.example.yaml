@@ -1,89 +1,76 @@
-# pats.yaml is a mapping of vectors. the key is the vector's name. a vector has a `kind` (sandbox | harness | agent | task | scorer | suite),
-# optional `defaults`, and `items` keyed by name. an item inherits every default it doesn't set, and `field: ~` unsets one.
-# names are unique per kind, and follow chisel's package-name rule (lowercase, digits, dots, pluses, single hyphens).
-# a reference (a suite axis, `sandbox:`, `-a` / `-t` / `-s`) takes a vector name or an item name.
-# nothing in pats.yaml is templated: a step is a shell script, and reads the names it runs for from its env
-# ($PATS_TASK_NAME, $PATS_TASK_VECTOR, $PATS_SCORER_NAME, ...). the readme has the full rules.
+# pats.yaml maps vector names to vectors (kind: sandbox | harness | agent | task | scorer | suite).
+# items inherit vector `defaults` (`field: ~` unsets one). names are unique per kind (chisel package-name syntax).
+# nothing is templated: steps are shell scripts reading $PATS_TASK_NAME, $PATS_SCORER_NAME, etc. see README.md.
 
 sandbox:
   kind: sandbox
   items:
     docker:
-      # with neither `image:` nor `build:`, the published pats sandbox pinned to this pats version (ghcr.io/lczyk/pats/sandbox:v<version>).
-      # `build: <dir or Dockerfile>` builds a context in `pats init`, with that image passed in as the PATS_SANDBOX build arg.
-      # egress is the outbound network policy. absent: open, unfiltered (the host and its lan too). `egress: none`:
-      # no network. a mapping: a filtering proxy the sandbox can only reach the net through; `{default: allow}` passes
-      # every host but private, link-local (metadata), multicast and cgnat addresses (a global-numbered lan still passes). deny always wins, then allow, then `default` (deny).
+      # with no `image:` or `build:`, uses the pinned pats sandbox (ghcr.io/lczyk/pats/sandbox:v<version>).
+      # `build: <dir or Dockerfile>` builds in `pats init` with PATS_SANDBOX as a build arg.
+      # `base:` + `provision:` runs a root setup script once per image (docker, podman or lxd), with bin/ on PATH.
+      # `limits: {cpu: 4, memory: 8GiB}` caps resources; `max-parallel: 2` caps concurrent pairs.
+      #
+      # egress: absent = open; `none` = no network; mapping = filtering proxy (deny wins, then allow, then default).
+      # see docs/egress.md for url matching, exceptions, `when`, `key-proxy` and `methods`.
       # egress:
       #   allow:
-      #     - .ubuntu.com                        # apt mirrors (a dot prefix covers subdomains)
-      #     - github.com                         # a host, on 80 and 443; `github.com:22` for one port
-      #     - '.githubusercontent.com/canonical/**'  # a url entry: its host is mitm'd, only matching paths pass
+      #     - .ubuntu.com                            # dot prefix covers subdomains
+      #     - github.com                             # host on 80 and 443 (`github.com:22` for one port)
+      #     - '.githubusercontent.com/canonical/**'  # url entry: mitm'd, matching paths only
       #   deny:
-      #     - 'github.com/*/some-answer-repo**'  # the answer source, by url (`*` stays in one path segment, `**` crosses `/`)
-      #     # - match: 'github.com/*/some-answer-repo.git**'   # an entry with exceptions: denied, but for what `except` names
+      #     - 'github.com/*/some-answer-repo**'      # `*` stays in one segment, `**` crosses `/`
+      #     # - match: 'github.com/*/some-answer-repo.git**'
       #     #   except: ['GET /*/some-answer-repo.git/info/refs?service=git-upload-pack']
-      #   # default: allow          # a denylist instead; bare hosts in allow are dead under it
+      #   # default: allow          # denylist posture
       #   # deny-response: 404      # 403 (default) | 404 | reset | timeout
-      #   # deny-message: "..."     # what a 403 refusal tells the agent; absent, a default that says not to retry
-      #   # allow-private: true     # let entries name lan / loopback targets
-      #   # methods: [GET, HEAD]    # refuse writes everywhere; every allowed host but the harness's gets mitm'd
-      # host lists other tasks tend to need, to copy from:
+      #   # deny-message: "..."     # custom 403 body
+      #   # allow-private: true     # allow lan / loopback / private targets
+      #   # methods: [GET, HEAD]    # allow listed methods only (mitm's allowed non-harness hosts)
+      # common package hosts:
       #   pypi:   pypi.org, files.pythonhosted.org
       #   npm:    registry.npmjs.org
       #   crates: crates.io, static.crates.io, index.crates.io
       #   go:     proxy.golang.org, sum.golang.org, storage.googleapis.com
-      # `base:` + `provision:` make the image instead (docker, podman or lxd): the script runs once per image, as root, with bin/ on PATH.
-      # `limits: {cpu: 4, memory: 8GiB}` caps resources; `max-parallel: 2` caps this sandbox's concurrent pairs.
-    # an lxd sandbox: a system container (or `vm: true`) on the server an lxc remote names. with no `base` it is
-    # provisioned with the pats sandbox's tools; `sudo: true` lets the agent sudo, `config:` and `profiles:` pass through.
-    # `nested: containers` lets the agent start containers inside; `nested: vms` (with `vm: true`) vms too, checked at
-    # start by a probe in the vm. `nested: {run: vms, required: false}` runs and records a sandbox that cannot.
+    # lxd sandbox: system container (or `vm: true`) on an lxc remote. supports `sudo`, `config`, `profiles`, `nested`.
     # lxd:
     #   driver: lxd
     #   remote: my-server
     #   provision: |
     #     apt-get update && apt-get -y install dpkg-dev
 
-# a harness is how an agent is run. pats ships five (`pats machine --defaults` prints them, the readme has their creds and
-# model ids), a machine can add its own (`~/.config/pats/machine.yaml`), and a `kind: harness` vector here adds or changes
-# them for this project. an item named as a harness that exists changes the keys it sets and keeps the rest (`field: ~`
-# unsets one). an item with a new name is a harness of its own: it needs a `run`, a shell script run in the sandbox
-# with $PATS_MODEL, $PATS_PROMPT_FILE, $PATS_OUTPUT_DIR and $PATS_EFFORT, and whatever it runs comes from the sandbox's
-# `provision`. `egress` is the hosts it needs itself, `auth-env` and `pass-env` the host variables it is handed, `parse`
-# a script that reads its output for cost and tool counts (docs/spec/harness-parse.md).
+# project harnesses: override a built-in/machine harness (`pats machine --defaults`) or define a new one.
+# custom harnesses need `run` (reads $PATS_MODEL, $PATS_PROMPT_FILE, $PATS_OUTPUT_DIR, $PATS_EFFORT);
+# optional `egress`, `auth-env`, `pass-env` and `parse` (see docs/spec/harness-parse.md).
 harnesses:
   kind: harness
   items:
-    # the floor of every scorer: an agent that does nothing. its run reads no model, so its agents need none.
+    # floor for scorers: does nothing and needs no model.
     noop:
       run: "true"
-    # hermes, installed by a sandbox's provision. the flags are its own: check them against the release you install.
-    # with no `parse` there is no cost and no tool count, and as a judge its whole stdout is its reply.
+    # custom cli installed via sandbox `provision`. without `parse`, no cost/tool counts; stdout is the judge reply.
     hermes-openrouter:
       run: hermes chat --query-file "$PATS_PROMPT_FILE" --oneshot -Q --yolo --model "$PATS_MODEL"
       egress:
         allow: [openrouter.ai]
       auth-env: [OPENROUTER_API_KEY]
-    # a default at another setting: every claude-cli-keyless agent here may also reach a mirror of its api.
+    # override a built-in harness for this project (e.g. add an api mirror):
     # claude-cli-keyless:
     #   egress:
     #     allow: [.anthropic.com, .claude.com, claude.mirror.example]
-    # a default at another version of its cli, for the sandboxes its agents run in. `pats harness pin opencode 1.19.4`
-    # prints the two keys; they come together, and a sandbox holds one version of a cli.
+    # pin a built-in cli to another version (`pats harness pin opencode 1.19.4` prints `version` and `hash`):
     # opencode-openrouter:
     #   version: 1.19.4
     #   hash:
     #     amd64: sha256:dca7b06bbb4e4a1ab3681b799cd328057b356d9399e8e47336cf53b7ae658d0d
     #     arm64: sha256:019c374e3eb3af5d2c2cdf1d2d6e1f9eee0bc9f3289e02570e4310d25df0a991
 
-# harness: one of the five, a machine's, or an item above. with one sandbox defined every agent uses it, otherwise set
-# `sandbox:`. `effort:` is optional reasoning effort. `model:` is required unless the harness's `run` reads none.
-# `budget:` caps each pair: a cost in us dollars, or a mapping like {cost: 2, tokens: 2M, tools: 300, turns: 50, time: 5m}.
+# agents: set `harness`, `model` (unless the harness reads none), and optional `sandbox`, `effort`, `budget`.
+# `budget` is a usd cap or mapping, e.g. {cost: 2, tokens: 2M, tools: 300, turns: 50, time: 5m}.
 haiku:
   kind: agent
   items:
-    # the same model under two harnesses isolates the harness's effect from the model's.
+    # same model under two harnesses isolates harness effects from model effects.
     haiku-claude-cli:
       harness: claude-cli-keyless
       model: claude-haiku-4-5-20251001
@@ -99,15 +86,10 @@ judge:
       harness: claude-cli-keyless
       model: claude-sonnet-4-6
 
-# the prompt is `prompt` (literal text), `prompt-file` or `prompt-cmd` (a script; its stdout). `stage` and `collect` are
-# shell scripts, a one-liner like `./collect.sh --fast` included, run on the host with PATS_* env set and this dir's bin/
-# on PATH: stage before the sandbox starts, collect after the agent. `prepare` runs inside the sandbox as root, after
-# stage and before the agent, with bin/ (and nothing else from the host) on its PATH. `env:` adds variables for the
-# task's scripts. timeout is per pair, 10m by default, and covers the agent only.
-# a task vector can instead take `dir: <path>`: every directory under it holding a task.yaml is one task, configured by that
-# file alone, with its scripts run and its paths resolved in its own directory.
-# `step-sandbox: <sandbox>` runs stage, prompt-cmd and collect in that sandbox instead of on the host, at their host
-# paths, with the tree read-only; `step-env: [NAME]` passes host variables in. unset: on the host.
+# tasks: prompt via `prompt`, `prompt-file` or `prompt-cmd`.
+# `stage` and `collect` run on the host (or in `step-sandbox`, with `step-env`); `prepare` runs as root in the sandbox.
+# `env` sets task variables; `timeout` (default 10m) covers the agent only.
+# alternatively, set `dir: <path>` instead of `items` to load one task per directory containing a `task.yaml`.
 write-readme:
   kind: task
   defaults:
@@ -118,13 +100,12 @@ write-readme:
     simple:
     hard:
     monorepo:
-      # a task can add to its sandbox's egress lists (not its posture), when the sandbox runs the proxy:
+      # per-task egress entries merge into the sandbox's allow/deny lists (requires a sandbox proxy):
       # egress:
-      #   allow: [registry.npmjs.org]          # a host this task alone needs
+      #   allow: [registry.npmjs.org]
       #   deny: ['github.com/*/monorepo-answers**']
 
-# a scorer's `score` is a script: it reads a pair's collected output and prints a float in [0,1], or `na`, on its first stdout line.
-# `step-sandbox:` runs it in a sandbox, as for a task, with the run dir read-only.
+# script scorers print a float in [0,1] or `na` on line 1 of stdout; optional `step-sandbox` runs them boxed.
 style:
   kind: scorer
   defaults:
@@ -133,15 +114,15 @@ style:
     only-ascii:
     title-correct:
     no-finite-verbs:
-    # an agent scorer: its agent judges a copy of the pair's output, with a task's steps to shape what it sees.
+    # agent scorer: judges a copy of the pair's output via `pats judge`.
     no-colloquialisms:
-      score: ~                                  # unset the vector's default: an agent scorer has no score
+      score: ~                                  # unset the vector default
       agent: judge
       prompt-file: prompts/no-colloquialisms.txt
-      # stage: rm -f "$PATS_WORKDIR"/answer-key.md   # take out what the judge must not see
+      # stage: rm -f "$PATS_WORKDIR"/answer-key.md
       # timeout: 5m
 
-# a suite runs its agents x tasks and scores its tasks x scorers. every item must be in at least one suite.
+# suites run agents x tasks and score tasks x scorers. every item must appear in at least one suite.
 suites:
   kind: suite
   items:
@@ -149,7 +130,7 @@ suites:
       agents: haiku
       tasks: write-readme
       scorers: style
-    # a manual suite stays out of a bare `pats run`; `pats run -S <name>` runs it.
+    # manual suites run only when selected with `pats run -S <name>`.
     # readme-sweep:
     #   manual: true
     #   agents: [haiku, judge]

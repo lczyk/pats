@@ -18,15 +18,16 @@ import (
 	"github.com/lczyk/pats/src/sandbox/proxy"
 )
 
-// the proxy topology under lxd is fail-closed by construction, not by acl:
-// the pair's bridge has no host address (so no dhcp, no dns, no routing, no
-// host to reach), and only the agent and its proxy are on it, at static
-// addresses out of the egress pool. the proxy's other nic, on the shared
-// uplink, is the only way out, and the proxy forwards nothing. a bridge acl
-// with both defaults reject still fences the bridge-host boundary, in case
-// something else on the server routes. its one rule lets the agent reach the
-// proxy port: with br_netfilter loaded (docker loads it) traffic between two
-// nics on one bridge passes the host's forward hook, where the acl sits.
+// the proxy topology under lxd is fail-closed by construction, not by acl.
+// each pair's bridge has no host address (no dhcp, dns, routing, or host
+// endpoint) and connects only the agent and its proxy at static addresses
+// from the egress pool. the proxy's second nic on the shared uplink is the
+// only route out, and the proxy does not forward packets.
+//
+// a default-reject bridge acl still fences the bridge-host boundary in case
+// something else on the server routes. its single allow rule lets the agent
+// reach the proxy port, because br_netfilter (loaded by docker) sends
+// bridge traffic through the host's forward hook where the acl applies.
 
 // LXDProxyBinEnv names a linux pats binary for the server's arch, for a dev
 // build with no published image.
@@ -57,9 +58,9 @@ type lxdEgress struct {
 	auditF  *os.File
 }
 
-// startEgress builds the topology around the pair's (stopped) agent: the
-// bridge and acl, the agent's nic. the proxy itself comes up once the agent
-// is running and has passed the canary.
+// startEgressNetwork builds the topology around the pair's (stopped) agent:
+// the bridge and acl, and the agent's nic. the proxy itself comes up once
+// the agent is running and has passed the canary.
 func (s *lxdSession) startEgressNetwork(ctx context.Context) error {
 	l := s.l
 	s.bridge = l.bridgeName(s.name, s.try)
@@ -333,7 +334,7 @@ func carve(ranges []string, addrs []netip.Addr) []string {
 	return out
 }
 
-// cutAddr is p less a: p's halves down to a's own, each but a's whole.
+// cutAddr returns p minus a by splitting p around a into minimal prefixes.
 func cutAddr(p netip.Prefix, a netip.Addr) []netip.Prefix {
 	if !p.Contains(a) {
 		return []netip.Prefix{p}
@@ -419,10 +420,9 @@ func (l *lxd) proxyImage(ctx context.Context, force bool, log io.Writer) (alias 
 	return alias, built, err
 }
 
-// buildProxyImage provisions the proxy container image: a minimal ubuntu with
-// the pats binary for the server's arch, an unprivileged user to run it, and
-// dhcp on the uplink nic. keyed like any provisioned image, the binary's bytes
-// included, so a new pats makes a new one.
+// buildProxyImage provisions the proxy container image: a minimal ubuntu
+// with the pats binary for the server's arch, an unprivileged user to run
+// it, and dhcp on the uplink nic.
 func (l *lxd) buildProxyImage(ctx context.Context, force bool, log io.Writer) (string, bool, error) {
 	arch, err := l.serverArch(ctx)
 	if err != nil {

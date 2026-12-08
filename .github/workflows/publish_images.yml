@@ -1,12 +1,11 @@
 # on tag push: build the sandbox + egress-proxy images multiarch (amd64+arm64)
 # and push them to ghcr. nothing runs under emulation: the proxy cross-compiles
 # from the runner's own platform, and the sandbox builds natively on one runner
-# per arch, its two digests joined into one multiarch tag. no signing; see
-# spread-bread's push-ghcr.yaml for that.
+# per arch, its two digests joined into one multiarch tag. no signing.
 #
 # every run publishes <image>:<ref>, which is what a pats binary of that version
 # pins to. a workflow_dispatch run publishes under the branch name, with / mapped
-# to - (a docker tag can't hold a /). the rolling aliases (:latest, and
+# to - (a docker tag cannot hold a /). the rolling aliases (:latest, and
 # sandbox:26.04) are only ever moved by the aliases job at the end -- see its
 # comment, and docs/spec/fizz/publish.fizz for the model behind it.
 name: publish_images
@@ -64,9 +63,9 @@ jobs:
               --tag "$REGISTRY/egress-proxy:${GITHUB_REF_NAME//\//-}" \
               --push .
 
-  # the default sandbox a config gets when it names no image. its cli set
-  # floats at build time, so the version tag is what pins a run. each arch
-  # builds on its own runner and pushes by digest only; sandbox-tags names them.
+  # the default sandbox image when a config names none. its apt packages float
+  # at build time, so the version tag is what pins a run. each arch builds on
+  # its own runner and pushes by digest only; sandbox-tags joins them.
   sandbox:
     needs: ref
     strategy:

@@ -17,7 +17,7 @@ scx: {kind: scorer, items: {scx: {score: ./sc.py}}}
 	assert.Error(t, err, `task "txx": step-sandbox "hxx" is a host sandbox: leave step-sandbox unset`)
 }
 
-// a native build runs an unplaced step on the host, as before.
+// a build with the host driver runs an unplaced step on the host.
 func TestStepUnsetRunsOnHost(t *testing.T) {
 	assert.NoError(t, parseT(t, steps+`txx: {kind: task, items: {txx: {prompt: p, stage: ./s, collect: ./c}}}
 scx: {kind: scorer, items: {scx: {score: ./sc.py}}}

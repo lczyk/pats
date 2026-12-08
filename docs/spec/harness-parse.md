@@ -1,26 +1,8 @@
-# parse: a harness's output read by a script
+# harness log parsing
 
-status: implemented. it fills the `parse` key of a harness entry (`machine-file.md`, `harness-registry.md`) and
-changes `budget.md` (the load error for `budget` becomes a warning), `agent-scorers.md` (a judge's reply is read
-by the script) and `run-dry-run.md` (a harness with no cost reads as no history).
-
-## problem
-
-- **reading a harness's output is go, chosen by the harness's name.** three functions per format: the live scan
-  (`statScanner`, `internal/eval/progress.go`), the summary (`summarize`) and a judge's final reply (`finalTexts`,
-  `verdict.go`). each is the same loop: decode a line, switch on its type, count a tool, add some numbers, keep a
-  text.
-- **a vendor's format moves more often than anything else pats knows about it.** the code says so where it
-  branches (`NOTE: a stream-format change breaks here`). the fix is a pats release.
-- **a harness from a config has no reader.** it gets no tool count, no cost and its whole stdout as a judge's
-  reply, whatever it prints.
-- **a reader that goes wrong goes quiet.** a field the vendor renamed decodes to zero, and the column shows `0`.
-
-## proposal
-
-a harness entry's `parse` is a starlark script that pats runs once for each line of the harness's stdout. the
-script says what the line means by calling a few functions pats gives it. the four readers become four scripts in
-the defaults, and no go code reads a format.
+each harness entry in `machine.yaml` or `pats.yaml` may define a `parse` field containing a starlark script. pats
+runs the script once per stdout line of the harness to extract tool calls, token and cost usage, turn counts, error
+status, and reply text.
 
 ```yaml
 opencode-openrouter:
@@ -55,223 +37,129 @@ opencode-openrouter:
         out.error(msg = err.get("data", {}).get("message") or err.get("name") or "")
 ```
 
-the script is the body, as a slice's `mutate` is in chisel: it defines nothing pats then calls. what it needs is
-handed to it by name.
+## execution environment
 
-### what the script gets
+scripts run in a hermetic starlark dialect (`go.starlark.net`, `TopLevelControl: true`, `GlobalReassign: true`):
 
-- **`line`** is one line of stdout as a string, in order, without its line ending: a `\n`, and one `\r` before
-  it, in both passes. stderr is not read, as now. `stdout.log` keeps every byte.
-- **`out`** is where the script says what it found (below).
-- **`json`** is starlark's own module: `json.decode(line, default = None)` gives the default for a line that is
-  not json, which is how a script skips one, since starlark has no way to catch an error.
-- **`re`** is pats's: `re.search(pattern, s)` gives `None` or a tuple of the whole match and its groups, and
-  `re.findall(pattern, s)` a list of them. the syntax and the engine are go's `regexp`: no lookaround and no
-  backreferences, and time linear in the line whatever an agent printed into it. a pattern is compiled once.
-- **nothing else.** no file, no network, no environment, no clock. starlark has no unbounded loop and no recursion
-  unless a host allows them, and pats does not. each run has a budget of a million steps.
-- **no state of its own.** every line is a run of the whole script from its top, so nothing a script sets lasts to
-  the next line. what the four formats need across lines is in `out`'s rules below.
-- a script may `def` helpers and call them, and may use `if` and `for` at its top level and set a name twice: pats
-  turns on the two starlark options that takes. there is no `return` at the top level, so a script that skips a
-  line wraps its body in an `if`.
+- **globals per line**:
+  - `line`: the stdout line as a string, without trailing `\n` and one optional preceding `\r`.
+  - `out`: builtin accumulator methods listed below.
+  - `json`: starlark's `json` module (`json.decode(line, default = None)` safely handles non-json lines).
+  - `re`: `re.search(pattern, s)` returning `None` or a tuple `(whole, g1, ...)` (`None` for unmatched groups), and
+    `re.findall(pattern, s)` returning a list of such tuples. uses go's linear-time `regexp` (re2: no lookaround or
+    backreferences), with an internal cache of up to 256 compiled patterns.
+- **structure**: top-level `if`/`for` and helper `def` functions are allowed; top-level `return` is not.
+- **sandbox**: no `load`, no filesystem, network, environment, clock, recursion, or `while` loops. each line runs
+  under a budget of 1,000,000 execution steps.
+- **stateless**: globals are not carried across lines; state lives only in `out`.
+- stderr is never passed to `parse`, and `stdout.log` keeps the raw bytes unchanged.
 
-### what the script says
+## `out` builtins
 
-| call | what it does |
-|---|---|
-| `out.tool(name)` | one tool call: the live count, and `tools[name]` in the summary |
-| `out.usage(...)` | adds its keywords to the totals, or with `total = True` replaces those totals |
-| `out.error(v = True, msg = "")` | sets `is_error`, and `error`: what the harness said of it |
-| `out.text(s, sep = "\n")` | a piece of the reply, joined to the one before it by `sep` |
-| `out.clear(next = False)` | drops the pieces so far, or with `next = True` once another arrives |
-| `out.final(s = None, add = False)` | the reply, whole: it replaces the candidates before it, or joins them. with no `s`, the text so far |
+call | effect
+--- | ---
+`out.tool(name)` | increments total tool calls and `tools[name]`
+`out.usage(total=False, ...)` | adds to (or with `total=True`, replaces) usage fields
+`out.error(v=True, msg="")` | sets `is_error` and `error` message; last call wins (`v=False` clears `msg`)
+`out.text(s, sep="\n")` | appends reply piece `s`; when `sep != "\n"`, joins onto the last piece with `sep`
+`out.clear(next=False)` | drops accumulated `text` pieces now, or on the next `out.text` when `next=True`
+`out.final(s=None, add=False)` | records a final reply candidate (replacing prior ones unless `add=True`)
 
-the rules:
+`out.usage` details:
 
-- **`usage`** takes `turns`, `cost_usd`, `input_tokens`, `output_tokens`, `reasoning_tokens`, `cache_read_tokens`,
-  `cache_write_tokens`, `premium_requests`, `ttft_ms` and `api_duration_ms`, each optional: the names the summary
-  in `metadata.json` has. `total = True` replaces the totals of the keywords given and leaves the others: for a
-  format that restates its totals, and for the two times, which are stated once.
-- **`error`** is the last call's: `out.error(False)` takes an error back, and its message with it. the message is
-  optional, and is what a failed preflight and a judge's error show in place of the end of the output.
-- **a number** is finite and not negative, and all but `cost_usd` are whole. a call with one that is not, or whose
-  total would no longer be finite or fit the summary's field, is an error and changes nothing: a negative cost
-  would take spend back, and a `nan` or an infinity cannot be written to `metadata.json`.
-- **the totals mean what `runSummary` says they mean**, for every harness: `input_tokens` leaves out
-  cache reads, `output_tokens` includes `reasoning_tokens`, `turns` are model round trips. the script does the arithmetic its format needs.
-- **`text`** pieces join by newlines, which suits a format that prints a part at a time. `sep` joins a piece to
-  the one before it by something else: `sep = ""` for a reply that streams a token an event.
-- **`final()`** with no reply keeps the text so far as a candidate and spends it, so what `text` hears next is no
-  part of it: for a text format whose reply is the lines between two markers. with no text so far it does
+- keyword arguments only: `turns`, `cost_usd`, `input_tokens`, `output_tokens`, `reasoning_tokens`,
+  `cache_read_tokens`, `cache_write_tokens`, `premium_requests`, `ttft_ms`, `api_duration_ms`, and `total` (default
+  `False`).
+- with `total=True`, only the named keywords are overwritten; omitted fields stay as they are.
+- every numeric value must be finite and `>= 0`. all fields except `cost_usd` must be whole integers fitting go `int`
+  (floats above `2^53` are rejected). all arguments are validated before any field is updated, so an error mutates
   nothing.
-- **`has_cost`** is true once `cost_usd` was passed at all, 0 included: a real zero, not an unreported one.
-- **the reply** a judge is read from (`agent-scorers.md`) is the `final` candidates, newest first, when there are
-  any, and else the pieces of `text` joined by newlines. with neither there is no reply.
-- **no summary** when the script made no call but `text`, `clear` and `final`, and no line failed: an empty or
-  foreign log, as now. a failed line is enough for one, so `parse_errors` always has a place.
-- **a harness with no `parse`** has no summary and no tool count, and its whole stdout is its reply.
+- passing `cost_usd` (even `0`) sets `has_cost: true`; passing any `*_tokens` field marks tokens as reported.
+- standard conventions across harnesses: `input_tokens` excludes cache reads; `output_tokens` includes
+  `reasoning_tokens`; `turns` counts model round trips.
 
-### when it runs
+reply and summary rules:
 
-twice over the same lines, as the go readers do now, each time from a fresh `out`:
+- `out.final()` with `s=None` promotes and clears the accumulated `text` pieces (no-op if empty).
+- judge reply candidates (`agent-scorers.md`) are the `final` candidates newest-first if any were recorded, otherwise
+  the remaining `text` pieces joined by `\n`, otherwise empty.
+- if a script only called reply methods (`text`, `clear`, `final`) and had zero parse errors, no `summary` is emitted.
+  if any line failed, a summary is emitted so `parse_errors` is recorded.
+- a harness with no `parse` script produces no live tool count and no `summary`; as a judge, its whole stdout is its
+  reply.
 
-- **as the pair runs**, on the tee: the tool count in the progress line, and the cost `budget` and `--budget`
-  are checked against.
-- **after it**, over `stdout.log`: the summary in `metadata.json` and a judge's reply. so both are a function of the
-  log and the script, and can be made again from them.
+## passes and framing
 
-the two frame lines as the two readers do now, and differ in two cases. the live pass cuts a line at 8 MiB and
-never sees a last line with no newline. the pass after reads that last line, and a line over 8 MiB fails its whole
-read: no summary, and for a judge an error, not an earlier reply. outside those two the passes see the same lines
-and reach the same totals.
+both passes run on the host under every sandbox driver:
 
-the script runs in pats, on the host, under every driver. `stdout.log` stays what the harness printed.
+- **live pass**: reads lines from the stdout tee during execution, updating the progress bar's tool count, live
+  budget usage (cost, tokens, tools, turns), and error state. lines are capped at 8 MiB (excess bytes on that line
+  are truncated) and an unterminated trailing line is not fed until a newline arrives.
+- **post-run pass**: runs a fresh pass over `stdout.log` to produce `metadata.json`'s `summary` and judge replies. it
+  reads an unterminated final line; a line exceeding 8 MiB fails the whole read (no summary is written, and a judge
+  sample fails with an error verdict).
 
-### when it fails
+## error handling and exit-0 failures
 
-- **at load:** a script that does not compile is a load error naming the harness and the script's line: a syntax
-  error, or a name that is neither the script's own nor one of the four handed in. so is a `parse` in the
-  defaults: a test compiles each.
-- **on a line:** an error in a run (a key that is not there, a wrong type, a bad pattern, the step budget) ends
-  that run and nothing else. what the run said before it failed stands. pats counts them, warns once per pair
-  with the first one (`WARN <pair>: parse: line 412: key "cost" not in dict (3 line(s) failed)`), and
-  the summary carries `parse_errors`.
-- **for a judge** a failed line fails the sample: its verdict is an error, whatever reply was read. the line that
-  failed may be the one that took a score back or reported the harness's own error, and an earlier candidate is
-  not to be trusted over it. a task's pair keeps its partial summary.
-- that is what indexing a field buys (`part["cost"]`), where `.get` with a default reads a missing one as zero: a
-  vendor that renames the field shows up as a warning and a count. the four defaults index nothing yet. they read
-  what the go readers read, a missing field as zero, until recorded runs say which fields a format always has: a
-  step whose tokens went missing must not lose its cost to an error.
+- **compile errors**: syntax errors, `load` statements, or unknown globals fail config/machine load, naming the
+  harness and line number.
+- **runtime errors**: bad types, missing keys, invalid regexps, negative/NaN/overflow numbers, or hitting the step
+  budget abort only that line (earlier `out.*` calls on the same line stand). each failure increments `parse_errors`;
+  pats logs one warning per pair with the first failing line and total count.
+- **judges**: any `parse_errors > 0` fails the judge sample with an error verdict rather than trusting partial output.
+- **exit-0 errors**: some harnesses exit 0 on api or credential failures and signal the error in their output stream.
+  preflight fails if the process exits non-zero or exits 0 with `is_error` still set at the end, displaying `error`
+  when non-empty else the output tail. during runs, pair status still follows process exit code, while `is_error`
+  prevents judges from scoring a failed reply.
 
-### trying one
+## budgets and cost estimation
 
-`pats harness parse <harness> [file]` runs a harness's script over a log (stdin without a file) and prints the
-summary, the reply and each failed line. with a `pats.yaml` in reach it knows the project's harnesses too. it is
-how a script is written against a recorded log, and how a changed format is diagnosed.
+`budget` is accepted on every agent (`budget.md`, `budget-kinds.md`) and checked against live usage reported by
+`parse`:
 
-### cost, and `budget.md`
+- harnesses that report usage per step or turn (e.g. `opencode`, `pi`, `copilot`) can stop mid-run when a cap is
+  crossed; harnesses that report usage only in a final summary event (e.g. `claude` for cost, tokens, and turns, or
+  `codex` on `turn.completed`) are checked when that event arrives.
+- after preflight, if an agent has a cap (or the run has `--budget`) of a kind the harness did not report -- cost,
+  tokens, tools (when `parse` is absent), or turns -- pats warns that the cap has nothing to check.
+- for a harness using the `openrouter` model catalogue that reports tokens without `cost_usd`, pats prices the tokens
+  from the model's list prices and sets `cost_estimated: true` in `summary`.
 
-pats cannot know what a script will report, so nothing about cost is declared and nothing is checked at load:
+## built-in parsers
 
-- `budget` on an agent is accepted for every harness. it is checked on every report of cost while the pair
-  runs, and a pair whose reported cost passes it is stopped and has the status `budget`, as now. a format that
-  reports as it goes (opencode, per step) is stopped mid-run. one that reports once at its end (claude) is stopped
-  there, with its work done: the cap then marks the pair and saves nothing.
-- the load error of `budget.md` ("`budget` on an agent whose harness reports no live cost") goes, with
-  `LiveCostHarnesses` and `noCostHarnesses`. one warning stands in for it: after preflight, for each agent whose
-  preflight reported no cost and that has a `budget`, or is run under `--budget`: `WARN agent X reports no
-  cost: its budget has nothing to check`. this is also the start-of-run warning `--budget` has now.
-- the dry run's estimate stays what past runs' summaries say, and is unknown for an agent with none that has a
-  cost.
+the embedded defaults (`internal/machine/defaults.yaml`) ship five scripts:
 
-a cap was a limit on reported spend and never a ceiling (`budget.md`). this widens the gap it admits: with
-preflight skipped nothing warns, and a harness that reports no cost runs uncapped in silence.
+- `claude-cli-keyless`: counts `tool_use` blocks in `assistant` events' `message.content`; on each `result` event,
+  replaces cumulative usage (`total = True`: turns, cost, tokens, `ttft_ms`, `api_duration_ms`), sets `is_error` and
+  `error`, and appends `result` as a final candidate (`add = True`).
+- `codex-cli-keyless`: on `item.completed`, counts `command_execution`, `file_change`, `web_search`, and
+  `mcp_tool_call` (as `mcp:<server>/<tool>` when both are set) as tools, and records the last `agent_message` text
+  with `out.final`; on `turn.completed`, sums tokens (`input_tokens` minus `cached_input_tokens`, plus
+  `cache_read_tokens`, `output_tokens`, and `reasoning_tokens`; no turns or cost); tracks `turn.failed` and `error`
+  with their messages.
+- `copilot-cli-keyless`: counts `tool.execution_start` tools and `assistant.turn_end` turns; on `assistant.message`,
+  sums `output_tokens` and records the last non-empty `content` with `out.final`; on `result`, replaces
+  `premium_requests` and `api_duration_ms` (`total = True`) and flags non-zero `exitCode` as an error.
+- `opencode-openrouter`: counts `tool_use`; clears text per `step_start`/`step_finish` so the last step's text is
+  kept; sums per-step cost, turns, and tokens (adding `reasoning` into `output_tokens`); handles `error` events.
+- `pi-openrouter`: counts `tool_execution_start`; on each assistant `message_end`, checks `stopReason` for
+  `error`/`aborted` (with `errorMessage`), sums cost, turns, and tokens, and records non-empty assistant text as
+  final candidates. because accounting reads only assistant `message_end` events, any usage emitted outside
+  `message_end` (such as separate compaction calls, if pi reports them on another event type) is not counted.
 
-### the four scripts
+## testing scripts
 
-each is the go reader it replaces, line for line, and passes the tests that reader had. two things differ on
-purpose. a negative number is an error here (above), where the go readers recorded it: a negative cost, which
-they treated differently live and after, and a count the arithmetic takes below zero (codex's cached tokens above
-its input). and cost reaches the live pass whenever the script reports it, where the go reader of claude kept it
-for the summary. what each has to keep:
+```
+pats harness parse <harness> [log]
+```
 
-- **claude.** tools are the `tool_use` blocks of each `assistant` event's `message.content`. the totals, the
-  times and `is_error` come on `result`, and a later `result` replaces an earlier one's: `usage(total = True)`.
-  every `result` is a reply candidate (`final(..., add = True)`): a late note from a sub-agent follows the answer,
-  and the verdict passes over one with no score in it.
-- **codex.** tools are `item.completed` of type `command_execution`, `file_change`, `web_search`, and
-  `mcp_tool_call` as `mcp:<server>/<tool>`. `turn.completed` carries usage, where cached tokens are a part of input
-  and are taken out of it. no `turns` and no `cost_usd`: one turn by construction, and no price. `turn.failed` and
-  `error` set the error. the reply is the last `agent_message`.
-- **copilot.** tools on `tool.execution_start`, a turn on `assistant.turn_end`, output tokens and the reply (the
-  last non-empty one) on `assistant.message`. `result` carries `premium_requests`, the api time and the exit code,
-  which is the error when not 0.
-- **opencode.** above. `step_start` clears the reply's pieces, and `step_finish` clears them once more text
-  arrives: the reply is the text of the last step, and a step that ended stays the reply until a later one says
-  something.
-
-a fifth came after, with no go reader before it, written against a recorded run:
-
-- **pi.** tools on `tool_execution_start`. each assistant `message_end` is a turn and carries its usage, its cost
-  and its `stopReason`: reasoning is a part of its output, and cached tokens are none of its input. the reply is
-  the text of the last assistant message that has any. `turn_end` and `agent_end` restate messages and are not
-  read. pi exits 0 on a reply that failed, so `error` and `aborted` as the last message's stop reason are the
-  error, with the message's `errorMessage` as what it says, and a retry that worked clears it. what a compaction's
-  own call cost is not counted.
-
-### an error with exit 0
-
-preflight fails an agent whose harness exits 0 while its script has the error set at the end, as it fails a
-non-zero exit: pi's json mode exits 0 on a refused key. either failure names what the script passed as the
-message, and without one shows the end of the output. a pair is as before: its status is its exit, and the
-summary's `is_error` keeps it from a judge.
-
-of the five, four scripts pass a message, each checked against a run with a refused credential: pi's
-`errorMessage`, the text of claude's failed `result`, the message of opencode's `error` (its name when it has
-none), and the message of codex's `turn.failed` or `error`. copilot refuses a bad token on stderr before it
-prints an event, so its script passes none and the end of the output is what shows.
+runs `<harness>`'s parse script over `[log]` (or stdin when omitted), loading `pats.yaml` if present in the working
+directory and falling back to the machine tables otherwise. prints any failing lines with errors, the resulting
+summary json, and the newest reply candidate.
 
 ## limits
 
-- **cost is as good as the script.** a script that reports none leaves a cap with nothing to check, and says so
-  only through the warnings above. the one case pats fills in: tokens with no cost, on a model of the openrouter
-  catalogue, are priced at its list prices and marked `cost_estimated` (`budget.md`).
-- **a script cannot keep state.** a format whose meaning needs more than the reply rules and the totals give is not
-  readable yet. `out.state`, a dict, would be the additive way in.
-- **the whole script runs per line.** constants and helpers at its top are made again each time: nothing next to
-  decoding the line.
-- **text formats are read with string methods and `re`.** go's regexp, not python's.
-- **a project's script runs in pats**, and is trusted as the `pats.yaml` it is in. it can compute and nothing
-  else, and the step budget bounds its steps per line, not its memory or its time: one call that builds a huge
-  string is one step. a slow script slows the tee it runs on.
-- **the calls are a promise** as the keys are: a script written for one pats is an error under one that renames a
-  call.
-
-## not doing
-
-- **jq.** shorter, but a field that is not there is `null` and arithmetic on it goes through: the quiet zero this
-  is meant to end. it would also have to be kept from the environment.
-- **a table of paths per column.** the formats need a loop over an array, arithmetic and a built name within their
-  first four.
-- **an adapter inside the sandbox** (`run: cli | to-pats`). `stdout.log` would no longer be what the harness
-  printed, and the adapter has to be in every image.
-- **a usage file** a harness writes. a harness that knows its totals prints a line and its script reads it.
-- **`cost` as a declared key.** a declaration pats cannot check, for a cap that is not a promise.
-
-## tests
-
-- each default's script against the logs the go reader was tested with: the same summary, the same live tool
-  count, the same reply, and the live cost each format's lines give (claude's at its `result`).
-- `out`: `usage` adds, and `total = True` replaces only what it names; `has_cost` after `cost_usd = 0`; `final`
-  replaces, `add = True` keeps, newest first; `text`, `clear` and `clear(next = True)`; no summary with only reply
-  calls.
-- the two passes give the same totals, over `\n` and over `\r\n` lines; a last line with no newline counts
-  after and not live; a line over 8 MiB
-  is cut live, and after it there is no summary and a judge's verdict is an error.
-- a judge's sample with one failed line has an error for a verdict, with a scored candidate before the line.
-- failure: a script with a syntax error, and one that names something not handed in, at load; a missing key on
-  one line, with the lines before and after counted; the step budget; a bad pattern; `parse_errors`
-  and the one warning.
-- `re`: a match with groups, none, `findall`; a pattern go's `regexp` refuses.
-- hermetic: a script cannot name `load`, open a file or read the environment; a name set on one line is not there
-  on the next.
-- no `parse`: no summary, the whole stdout as a judge's reply.
-- budget: `budget` on a claude agent loads, and a claude pair over it is `budget` at its `result`; the warning
-  after a preflight with no cost; an opencode pair is still stopped mid-run.
-- numbers: a negative, a `nan` and a fractional count are each an error that changes no total.
-- `pats harness parse` over a recorded log prints the summary and the reply, and names a failed line.
-
-## decided, open to change
-
-- **starlark, with `json` and `re` handed in.** python to read, strict about what is not there, and closed by
-  construction. one new dependency, `go.starlark.net`, pure go.
-- **the script gets the raw line** and decodes it itself. a harness need not print json, and what is skipped is in
-  the script, not in a rule of pats.
-- **the script is the body, with no function to define.** nothing to declare and forget to call, and each line
-  being a fresh run is plain to see.
-- **calls, not a returned value.** a line can say several things, and the totals' rules (add, replace, newest
-  first) are pats's, once, not each script's.
-- **the readers move to scripts before the machine's file opens** (`harnesses-1x.md`), so `parse` never has a
-  second meaning.
+- cost, token, tool, and turn accuracy depend on the harness's stdout format and its parse script.
+- scripts are stateless across lines; multi-line protocols that cannot be expressed through `out.text`/`out.clear`/
+  `out.final` cannot be parsed directly.
+- the 1,000,000 step budget bounds starlark steps per line, not memory or regex execution cost on huge inputs.

@@ -112,7 +112,7 @@ func (p *process) prepare(eg Egress, trust []byte, readBundle func() ([]byte, er
 	if err := os.WriteFile(m.certPath, added, 0o644); err != nil {
 		return nil, err
 	}
-	// merged bundle: the image's system roots + what pats adds. tunneled
+	// merged bundle: the image's system roots + what pats adds. tunnelled
 	// (non-mitm) hosts still present real certs, so the system roots must
 	// stay in the file.
 	bundle, err := readBundle()
@@ -133,8 +133,7 @@ func (m *material) cleanup() {
 	}
 }
 
-// proxyEnv is what the proxy process reads: the policy, and with mitm the CA
-// (inline, so the key never touches disk) and where the trust bundle is.
+// proxyEnv returns the environment variables read by the proxy process.
 func (m *material) proxyEnv(rootsPath string) map[string]string {
 	env := map[string]string{"PATS_EGRESS_POLICY": m.policyYAML}
 	if m.keys != "" {
@@ -163,16 +162,10 @@ const agentBundlePath = "/sbx-ca/bundle.pem"
 // agentCertPath is where the run CA cert alone is mounted in the agent.
 const agentCertPath = "/sbx-ca/ca.pem"
 
-// agentEnv is the sandboxed process's side of the contract: the proxy url,
-// and with mitm the trust env for every tls stack a tool may use. openssl
-// consumers (curl, git) read SSL_CERT_FILE; python requests bundles certifi
-// so it needs its own var; node's var is additive so the run CA alone
-// suffices there; cargo ignores all of those. tools honouring none of these
-// fail their tls handshake on mitm'd hosts -- fail closed, not bypassed.
-//
-// NO_PROXY and ALL_PROXY are set empty: an engine that adds the host's proxy
-// env (docker's config.json proxies) adds only what a container lacks, and
-// neither may route around pats's proxy.
+// agentEnv returns the proxy URL variables and trust env for the sandboxed
+// process. NO_PROXY and ALL_PROXY are set empty so an engine that injects host
+// proxy defaults (such as docker's config.json) cannot route around pats's
+// proxy.
 func (m *material) agentEnv(proxyURL string) map[string]string {
 	env := map[string]string{
 		"HTTP_PROXY": proxyURL, "HTTPS_PROXY": proxyURL,
@@ -182,7 +175,10 @@ func (m *material) agentEnv(proxyURL string) map[string]string {
 	return mergeEnv(env, m.trustEnv())
 }
 
-// trustEnv points every tls stack at the merged bundle; nil without one.
+// trustEnv points each tls stack at the merged bundle (nil without one):
+// openssl consumers (curl, git) read SSL_CERT_FILE; python requests bundles
+// certifi and cargo has its own var; node's var is additive so the added cert
+// alone suffices. tools ignoring all of these fail closed on mitm'd hosts.
 func (m *material) trustEnv() map[string]string {
 	if m.bundlePath == "" {
 		return nil

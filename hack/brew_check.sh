@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Audit Formula/pats.rb and install it from a local tap, in the homebrew/brew
-# image. The image's brew is the linux one, so this installs the linux
-# tarball of the runner's arch.
+# audit Formula/pats.rb and install it from a local tap in the homebrew/brew
+# image. the image runs linuxbrew, so this installs the linux tarball for the
+# runner's arch.
 #
 # Usage: brew_check.sh
 set -euo pipefail

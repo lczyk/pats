@@ -1,8 +1,8 @@
 // Package config loads, validates, and expands a pats.yaml.
 //
 // the file is a mapping of vectors. the key is the vector's name; a vector has a
-// `kind` (sandbox | agent | task | scorer | suite), optional `defaults` and
-// non-empty `items` keyed by name. an item inherits every default it does not
+// `kind` (sandbox | harness | agent | task | scorer | suite), optional `defaults`
+// and non-empty `items` keyed by name. an item inherits every default it does not
 // set; an explicit null unsets a field. a task vector may instead name a `dir`
 // whose task.yaml files are its items. see load.go for the merge and
 // pats.example.yaml for the shape.
@@ -23,8 +23,7 @@ import (
 )
 
 // Config is a loaded pats.yaml: every item of every vector, merged with its
-// vector's defaults and interpolated, in file order. Parse builds it; Validate
-// checks it.
+// vector's defaults, in file order. Parse builds it; Validate checks it.
 type Config struct {
 	Sandboxes []Sandbox
 	Agents    []Agent
@@ -58,9 +57,9 @@ func (c *Config) HarnessOf(a Agent) *machine.Harness {
 }
 
 // Sandbox is an isolation environment a task-running agent executes in.
-// container drivers name their image one of two ways: `image` (pull/use
-// as-is) or `build` (a docker build context pats builds at run start) -- at
-// most one. neither means the published pats sandbox pinned to this version.
+// an image is named in at most one way: `image` (pull/use as-is), `build`
+// (a dockerfile context, container drivers only), or `base`/`provision`.
+// omitting all of them uses the published pats sandbox pinned to this version.
 type Sandbox struct {
 	Name   string `yaml:"-"`
 	Vector string `yaml:"-"`
@@ -108,8 +107,7 @@ type Sandbox struct {
 // Egress is a sandbox's outbound network policy. absent, the network is
 // open. the scalar `none` means no network at all. a mapping means the
 // filtering proxy, configured by the embedded proxy.Policy (one field set for
-// config and engine) plus the sidecar image override. see
-// docs/proposals/egress-1x.md.
+// config and engine) plus the sidecar image override. see docs/egress.md.
 type Egress struct {
 	None         bool `yaml:"-"` // `egress: none`
 	Set          bool `yaml:"-"` // a mapping was given: the proxy runs

@@ -109,7 +109,6 @@ func TestOpenErrors(t *testing.T) {
 	}
 }
 
-// openSandbox is a sandbox of image on the driver o names.
 func openSandbox(o Options, image string) (Sandbox, error) {
 	d, err := Open(o)
 	if err != nil {

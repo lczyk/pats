@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Write Formula/pats.rb for a published release, from its checksums.txt.
+# write Formula/pats.rb for a published release from its checksums.txt.
 #
 # Usage: formula.sh <version>      # e.g. 1.0.2, no leading v
 set -euo pipefail

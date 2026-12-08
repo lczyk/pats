@@ -35,7 +35,7 @@ execute: |
   stamp "firewall: init"
   as-tester "$PATS" init
 
-  # through a pipe: the snap printed nothing into a file opened for it.
+  # through a pipe: the snap cannot write directly to a redirected file here.
   stamp "firewall: run behind it"
   { as-tester "$PATS" run -v --offline 2>&1 && echo "pats run passed"; } | tee run.log
   if grep -qx "pats run passed" run.log; then

@@ -45,7 +45,6 @@ func ListHarnesses(cfg *config.Config, out io.Writer) error {
 	return w.Flush()
 }
 
-// dash is s, or a dash for none.
 func dash(s string) string {
 	if s == "" {
 		return "-"
@@ -137,8 +136,8 @@ func ListSuites(cfg *config.Config, out io.Writer) error {
 }
 
 // ListRuns prints one line per run dir under .pats/runs (oldest first): the run
-// name, how many pairs it has + a status tally, and the overall score if scored.
-// it reads run artifacts only -- no pats.yaml needed, so it works on a broken config.
+// name, pair count with status tally, and overall score if scored.
+// reads run artefacts only so it works even with a broken pats.yaml.
 func ListRuns(configDir string, out io.Writer) error {
 	base := filepath.Join(configDir, runsSubdir)
 	names, err := sortedRunNames(base)

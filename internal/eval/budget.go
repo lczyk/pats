@@ -17,9 +17,9 @@ import (
 // ErrBudget is a run that left pairs unstarted at its --budget.
 var ErrBudget = errors.New("budget reached")
 
-// budgetStop cancels an agent whose pair passed a cap of its agent's
-// budget: kind is the cap, at what the pair had reported then, so output
-// arriving as the agent stops does not change what the stop says.
+// budgetStop is the cancel cause when a pair passes an agent budget cap.
+// at snapshots usage at cancellation so trailing output does not alter the
+// reported stop message.
 type budgetStop struct {
 	kind string
 	at   usage
@@ -27,7 +27,7 @@ type budgetStop struct {
 
 func (b budgetStop) Error() string { return b.kind + " budget passed" }
 
-// usage is what a pair reported of the kinds a budget caps, but time.
+// usage tracks a pair's reported countable budget metrics (all kinds except time).
 type usage struct {
 	cost                 float64
 	tokens, tools, turns int64
@@ -37,8 +37,8 @@ func (u usage) plus(v usage) usage {
 	return usage{u.cost + v.cost, u.tokens + v.tokens, u.tools + v.tools, u.turns + v.turns}
 }
 
-// passed is the first kind of b that u is past, "" for none. the order is
-// config.BudgetKinds', so one line passing two caps names the same one.
+// passed returns the first cap in b that u exceeds, or "" for none.
+// order matches config.BudgetKinds so a line crossing two caps is deterministic.
 func passed(b config.Budget, u usage) string {
 	switch {
 	case b.Cost > 0 && u.cost > b.Cost:
@@ -110,7 +110,6 @@ func newUnstartedLedger(limit config.Budget) *ledger {
 	return l
 }
 
-// startClock starts the time cap's clock at at.
 func (l *ledger) startClock(at time.Time) {
 	if l == nil {
 		return
@@ -143,7 +142,6 @@ func (l *ledger) reachedLocked() bool {
 	return l.hit != ""
 }
 
-// usedLocked is the use so far.
 func (l *ledger) usedLocked() usage {
 	u := l.finished
 	for _, v := range l.live {
@@ -180,10 +178,9 @@ func (l *ledger) add(s *pairStat, d usage) {
 	l.reachedLocked()
 }
 
-// finish moves a pair from live to finished in one step: per kind, its
-// summary's count when there is one, else what it reported live, so a step
-// is never counted twice and a count seen is kept when the summary is
-// missing.
+// finish moves a pair from live to finished atomically, preferring each
+// kind's summary total over live counts so nothing is double-counted and
+// live counts survive a missing summary.
 func (l *ledger) finish(s *pairStat) {
 	if l == nil {
 		return
@@ -208,7 +205,6 @@ func (l *ledger) finish(s *pairStat) {
 	l.reachedLocked()
 }
 
-// reached says whether a run-wide cap is reached.
 func (l *ledger) reached() bool {
 	if l == nil {
 		return false
@@ -218,7 +214,6 @@ func (l *ledger) reached() bool {
 	return l.reachedLocked()
 }
 
-// totals is the use and the pairs not started so far.
 func (l *ledger) totals() (used usage, notStarted int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -255,7 +250,6 @@ func usd(x float64) string {
 	return fmt.Sprintf("$%.*f", 1-int(math.Floor(math.Log10(x))), x)
 }
 
-// estMark goes before an amount that is an estimate.
 func estMark(estimated bool) string {
 	if estimated {
 		return "~"

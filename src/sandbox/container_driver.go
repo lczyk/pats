@@ -65,7 +65,6 @@ func (c *container) Resolve(ctx context.Context, ref string) (Image, error) {
 	return img, nil
 }
 
-// isImageID says whether ref names an image by id, whole or short.
 func isImageID(ref string) bool {
 	h := strings.TrimPrefix(ref, "sha256:")
 	return len(h) >= 12 && isHex(h)
@@ -112,10 +111,8 @@ func (c *container) Pull(ctx context.Context, ref string, force bool, log io.Wri
 	return img, err == nil, err
 }
 
-// Build is a build: dockerfile, or one generated for base / provision:
-// the provision step run on spec.Base (the pats sandbox when empty), with
-// the material as the context. the base returned is the pats sandbox, when
-// the build used it.
+// Build runs a dockerfile build, or generates one from spec.Base and the
+// provision step when spec.Dockerfile is empty.
 func (c *container) Build(ctx context.Context, spec BuildSpec, log io.Writer) (Image, string, bool, error) {
 	sandbox := spec.SandboxImage
 	if sandbox == nil {
@@ -179,7 +176,6 @@ func provisionDockerfile(spec BuildSpec, sandbox func() string) string {
 	return df.String()
 }
 
-// harnessContext names the build context a cli's tree is copied from.
 func harnessContext(cli string) string { return "pats-harness-" + cli }
 
 // harnessContexts unpacks each placed cli's tree into a temp dir of its own
@@ -208,12 +204,10 @@ func (c *container) harnessContexts(placed []Placed) (map[string]string, func(),
 	return out, cleanup, nil
 }
 
-// provisionArgv runs argv with the material's bin/ first on PATH.
 func provisionArgv(argv []string) []string {
 	return append([]string{"/bin/sh", "-c", `PATH="` + ProvisionMount + `/bin:$PATH"; export PATH; exec "$@"`, "provision"}, argv...)
 }
 
-// ProxyImage pulls the published proxy image, or the one ref names.
 func (c *container) ProxyImage(ctx context.Context, ref string, force bool, log io.Writer) (Image, bool, error) {
 	return c.Pull(ctx, ref, force, log)
 }
@@ -230,13 +224,10 @@ func (c *container) RemoveImage(ctx context.Context, id string) error {
 	return err
 }
 
-// Upstream is the digest ref's tag names in its registry now.
 func (c *container) Upstream(ctx context.Context, ref string) (string, error) {
 	return c.p.reg.tagDigest(ctx, ref)
 }
 
-// Arch is the arch of image base, which the engine holds: not the daemon's,
-// which may run an image of another under emulation.
 func (c *container) Arch(ctx context.Context, base string) (string, error) {
 	out, err := c.dockerOut(ctx, "image", "inspect", "--format", "{{.Architecture}}", base)
 	if err != nil {

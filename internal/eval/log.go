@@ -80,9 +80,8 @@ func (l *lineStream) flush() {
 	}
 }
 
-// liveStream is where -vv streams a job's output: straight to out when the
-// job writes there itself, else line by line above the bar or, among
-// parallel jobs, under mu.
+// liveStream returns a lineStream for -vv output, emitting prefixed lines
+// above bar when active or directly to out serialised by mu.
 func liveStream(label string, bar *progress, out io.Writer, mu *sync.Mutex) *lineStream {
 	return &lineStream{prefix: label + " | ", emit: func(s string) {
 		if bar != nil {

@@ -7,10 +7,9 @@ import (
 	"syscall"
 )
 
-// lockConfigDir takes an exclusive, non-blocking flock on .pats/lock so two
-// mutating commands (run, score) can't operate on the same config dir at once.
-// the kernel drops the lock on process exit, so a crashed run leaves no stale
-// lockfile. returns an unlock func to defer.
+// lockConfigDir acquires an exclusive, non-blocking flock on .pats/lock so
+// mutating commands (init, run, score, judge) do not race on the same config
+// dir. the kernel releases the lock on process exit, preventing stale locks.
 //
 // NOTE: unix-only (flock). add a windows build-tagged variant if windows ever
 // needs to run pats.

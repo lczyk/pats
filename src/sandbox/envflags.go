@@ -57,7 +57,6 @@ func envFlags(r runner, flag string, env map[string]string) ([]string, runner) {
 	return args, r
 }
 
-// shQuote quotes s for a posix shell.
 func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -123,7 +122,6 @@ func retryEnvLost(stderr io.Writer, tag string, run func(stderr io.Writer) (int,
 	}
 }
 
-// tailWriter passes writes on to w and keeps their last n bytes.
 type tailWriter struct {
 	w   io.Writer
 	n   int
@@ -139,7 +137,7 @@ func (t *tailWriter) Write(p []byte) (int, error) {
 }
 
 // envArgv wraps argv to read its env from stdin first, then run with
-// stdin closed (/dev/null), as an exec with no stdin had it. the script is
+// stdin closed (/dev/null), as an exec with no stdin gets. the script is
 // read with the shell's own read, so the image needs no cat, and a script
 // that arrived short or does not apply stops the command rather than
 // running it without. tag is envScript's.
@@ -149,7 +147,6 @@ func envArgv(argv []string, tag string) []string {
 	return append([]string{"/bin/sh", "-c", read, "pats-env"}, argv...)
 }
 
-// mergeEnv is base with over on top, base itself when over adds nothing.
 func mergeEnv(base, over map[string]string) map[string]string {
 	if len(over) == 0 {
 		return base

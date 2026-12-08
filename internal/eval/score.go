@@ -113,8 +113,9 @@ func (r *ScoreReport) retired() int {
 }
 
 // Score runs each suite's tasks x script scorers over a run's collected
-// outputs, takes each agent score from its stored verdict, and aggregates. RunDir "all" scores every run under .pats/runs, oldest first,
-// with no report tables printed (the returned report is the last run's).
+// outputs, takes each agent score from its stored verdict, and aggregates.
+// RunDir "all" scores every run under .pats/runs, oldest first, with no
+// report tables printed (the returned report is the last run's).
 func Score(cfg *config.Config, opts ScoreOptions) (*ScoreReport, error) {
 	if opts.RunDir == "all" {
 		return scoreAll(cfg, opts)
@@ -163,7 +164,6 @@ func Score(cfg *config.Config, opts ScoreOptions) (*ScoreReport, error) {
 	for _, a := range cfg.Agents {
 		agents[a.Name] = agentInfo{model: a.Model, harness: a.Harness, drop: keyDrop(cfg, a)}
 	}
-	// task -> scorers to run on it.
 	byTask := map[string][]config.ScorePair{}
 	for _, sp := range scorePairs {
 		byTask[sp.Task] = append(byTask[sp.Task], sp)
@@ -413,9 +413,7 @@ var errScorerNA = errors.New("scorer reported n/a")
 // errNothingToScore: a narrowed selection reaches no score in a run.
 var errNothingToScore = errors.New("nothing to score")
 
-// agentInfo carries the per-agent fields a scorer's env needs, keyed by agent
-// name in Score's agents map -- one small struct beats a second parallel map
-// alongside runScorer's already-long argument list.
+// agentInfo holds the per-agent fields a scorer's env needs.
 type agentInfo struct {
 	model   string
 	harness string
@@ -424,9 +422,8 @@ type agentInfo struct {
 	drop []string
 }
 
-// runScorer runs one scorer over an output dir and returns its [0,1] score.
-// script scorers run on the host (trusted user scripts) in the dir they were
-// defined in. agent scorers pending (they will run under ctx).
+// runScorer runs one script scorer over an output dir in the dir it was
+// defined in and returns its [0, 1] score. agent scorers are run by pats judge.
 func runScorer(ctx context.Context, opts ScoreOptions, sc config.Scorer, runDir, outDir, taskDir, agent, task string, info agentInfo, sp *stepPlace, pool *scorePool) (float64, error) {
 	if sc.IsAgent() {
 		return 0, fmt.Errorf("agent scorer %q is pats judge's to run", sc.Name)
@@ -461,7 +458,7 @@ func runScorer(ctx context.Context, opts ScoreOptions, sc config.Scorer, runDir,
 	} else {
 		out, err = s.outputTee(ctx, opts.ConfigDir, env, tee)
 	}
-	if err != nil { // non-zero exit = failure
+	if err != nil {
 		return 0, fmt.Errorf("run: %w", err)
 	}
 	return parseScore(string(out))
@@ -739,11 +736,10 @@ func latestRunDir(base string) (string, error) {
 	return filepath.Join(base, names[len(names)-1]), nil
 }
 
-// sortedRunNames lists the run dirs under base, sorted by (date, numeric
-// suffix) so 20260621-10 beats 20260621-2. entries that don't parse as a
-// <nnn>-<yyyymmdd>-<adj>-<noun> run name (a stray directory, say) are skipped
-// -- otherwise one could sort as date "" / number 0 and get picked as
-// "latest", or show up in `pats list runs`.
+// sortedRunNames lists the run dirs under base, sorted by (date, run number)
+// so 010-20260621-... beats 002-20260621-.... entries that do not parse as
+// <nnn>-<yyyymmdd>-<adj>-<noun> are skipped so stray directories never sort
+// as latest or appear in `pats list runs`.
 func sortedRunNames(base string) ([]string, error) {
 	entries, err := os.ReadDir(base)
 	if err != nil {
