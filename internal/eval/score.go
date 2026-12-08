@@ -594,15 +594,6 @@ func storedVerdict(runDir string, k ScoreResult) (float64, bool) {
 	return *v.Score, true
 }
 
-func sortedKeys(m map[string]float64) []string {
-	ks := make([]string, 0, len(m))
-	for k := range m {
-		ks = append(ks, k)
-	}
-	sort.Strings(ks)
-	return ks
-}
-
 // scoreAll scores every run under .pats/runs in order. one run failing stops
 // the loop -- later runs would silently miss from the output otherwise.
 func scoreAll(cfg *config.Config, opts ScoreOptions) (*ScoreReport, error) {
