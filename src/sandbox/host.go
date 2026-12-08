@@ -276,9 +276,6 @@ func (s *hostSession) startProxy(ctx context.Context, eg Egress) error {
 var errHostProxyDied = errors.New("egress: the proxy exited while the command ran")
 
 func (s *hostSession) Exec(ctx context.Context, c Cmd, stdout, stderr io.Writer) (int, error) {
-	if err := ctx.Err(); err != nil {
-		return -1, fmt.Errorf("%w: %w", ErrLaunch, err)
-	}
 	if len(c.Argv) == 0 {
 		return -1, errors.New("host exec: no command")
 	}
