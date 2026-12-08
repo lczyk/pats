@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -138,11 +137,6 @@ func (e CleanEvent) String() string {
 		return fmt.Sprintf("%s: run %s (%s) may be alive elsewhere (%s); --all takes it", e.Place, e.Run, e.Owner, e.Why)
 	}
 	return e.Action + " " + name
-}
-
-// TextReport writes each event to w as its String, one a line.
-func TextReport(w io.Writer) func(CleanEvent) {
-	return func(e CleanEvent) { fmt.Fprintln(w, e.String()) }
 }
 
 func (o CleanOptions) report(e CleanEvent) {

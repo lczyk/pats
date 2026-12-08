@@ -138,13 +138,13 @@ func TestCleanIdent(t *testing.T) {
 	require.NoError(t, os.Remove(young))
 
 	var dry bytes.Buffer
-	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, true, false, TextReport(&dry)))
+	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, true, false, textReport(&dry)))
 	assert.ContainsString(t, dry.String(), "would remove lease "+withLease+" and its identity file")
 	assert.Equal(t, strings.Count(dry.String(), "identity file "+identPath(orphan)), 1)
 	assert.That(t, !strings.Contains(dry.String(), identPath(withLease)+"\n"), "the lease's identity listed twice")
 
 	var out bytes.Buffer
-	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, false, false, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, false, false, textReport(&out)))
 	for _, gone := range []string{withLease, identPath(withLease), identPath(orphan)} {
 		_, err := os.Stat(gone)
 		assert.That(t, os.IsNotExist(err), "%s left", gone)

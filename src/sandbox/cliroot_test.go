@@ -219,14 +219,14 @@ func TestCleanCLIRoot(t *testing.T) {
 	require.NoError(t, os.Chtimes(leasePath, stale, stale))
 
 	var out bytes.Buffer
-	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, true, false, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, true, false, textReport(&out)))
 	assert.ContainsString(t, out.String(), "would remove temp dir "+deadDir+"\n")
 	assert.That(t, !strings.Contains(out.String(), "lease"), "a dry run would take a lease a dir names: %s", out.String())
 	_, err := os.Stat(deadDir)
 	assert.NoError(t, err)
 
 	out.Reset()
-	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, false, false, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, false, false, textReport(&out)))
 	_, err = os.Stat(deadDir)
 	assert.That(t, os.IsNotExist(err), "a dead run's dir stayed")
 	_, err = os.Stat(leasePath)
@@ -235,7 +235,7 @@ func TestCleanCLIRoot(t *testing.T) {
 		_, err = os.Stat(kept)
 		assert.NoError(t, err)
 	}
-	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, false, false, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, false, false, textReport(&out)))
 	_, err = os.Stat(leasePath)
 	assert.That(t, os.IsNotExist(err), "the lease outlived its dirs")
 
@@ -255,7 +255,7 @@ func TestCleanCLIRootAbsent(t *testing.T) {
 	p := testProcess(t)
 	var out bytes.Buffer
 	for _, dry := range []bool{true, false} {
-		require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 0, dry, false, TextReport(&out)))
+		require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 0, dry, false, textReport(&out)))
 	}
 	_, err := os.Stat(p.snapData())
 	assert.That(t, os.IsNotExist(err), "clean made the docker snap's dir")
@@ -270,6 +270,6 @@ func TestCleanCLIRootAbsent(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "pats-x-1"), 0o700))
 	require.NoError(t, os.Chmod(root, 0))
 	defer os.Chmod(root, 0o700)
-	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 0, false, true, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 0, false, true, textReport(&out)))
 	assert.Equal(t, out.String(), "")
 }

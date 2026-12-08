@@ -43,19 +43,6 @@ type KeyEntry struct {
 	Header string
 }
 
-// KeyLines are endpoints that take the key as a bearer token, one for each
-// line.
-func KeyLines(lines ...string) []KeyEntry {
-	if lines == nil {
-		return nil
-	}
-	out := make([]KeyEntry, len(lines))
-	for i, l := range lines {
-		out[i] = KeyEntry{Match: l}
-	}
-	return out
-}
-
 // KeyMatches are the endpoints' url entries, without their headers.
 func KeyMatches(entries []KeyEntry) []string {
 	out := make([]string, len(entries))

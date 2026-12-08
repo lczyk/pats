@@ -18,6 +18,11 @@ import (
 	"github.com/lczyk/assert/require"
 )
 
+// textReport writes each event to w as its String, one a line.
+func textReport(w io.Writer) func(CleanEvent) {
+	return func(e CleanEvent) { fmt.Fprintln(w, e.String()) }
+}
+
 // the verdict on a run: by the lease the place holds (lxd), or by its lease
 // file on this host; with no record, by age where this host could have
 // read one, and unknown where it could not.
@@ -131,7 +136,7 @@ func TestCleanTemp(t *testing.T) {
 	require.NoError(t, os.Chtimes(ddir, old, old))
 
 	var out bytes.Buffer
-	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, false, false, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 24*time.Hour, false, false, textReport(&out)))
 	_, err = os.Stat(dir)
 	assert.NoError(t, err) // its run is alive
 	_, err = os.Stat(ddir)
@@ -153,13 +158,13 @@ func TestCleanTemp(t *testing.T) {
 	require.NoError(t, os.WriteFile(listed, []byte("elsewhere 1\n"), 0o644))
 	require.NoError(t, os.Chtimes(listed, stale, stale))
 
-	require.NoError(t, p.cleanTemp(nil, nil, 24*time.Hour, false, false, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(nil, nil, 24*time.Hour, false, false, textReport(&out)))
 	_, err = os.Stat(orphan)
 	assert.NoError(t, err) // a place was not listed: lease files stay
 	_, err = os.Stat(dir)
 	assert.That(t, os.IsNotExist(err), "a dead run's old temp dir stayed")
 
-	require.NoError(t, p.cleanTemp(map[string]bool{"ffffffffffff": true}, nil, 24*time.Hour, false, false, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(map[string]bool{"ffffffffffff": true}, nil, 24*time.Hour, false, false, textReport(&out)))
 	_, err = os.Stat(orphan)
 	assert.That(t, os.IsNotExist(err), "an orphan stale lease stayed")
 	_, err = os.Stat(suspended)
@@ -169,12 +174,12 @@ func TestCleanTemp(t *testing.T) {
 
 	// force takes a live run's dir and every lease, a dry run saying so first.
 	out.Reset()
-	require.NoError(t, p.cleanTemp(nil, nil, 24*time.Hour, true, true, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(nil, nil, 24*time.Hour, true, true, textReport(&out)))
 	assert.ContainsString(t, out.String(), "would remove temp dir "+ddir+"\n")
 	assert.ContainsString(t, out.String(), "would remove lease "+listed+"\n")
 	_, err = os.Stat(ddir)
 	assert.NoError(t, err)
-	require.NoError(t, p.cleanTemp(nil, nil, 24*time.Hour, false, true, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(nil, nil, 24*time.Hour, false, true, textReport(&out)))
 	for _, gone := range []string{ddir, listed} {
 		_, err = os.Stat(gone)
 		assert.That(t, os.IsNotExist(err), "force left %s", gone)
@@ -190,19 +195,19 @@ func TestCleanTempOwnerless(t *testing.T) {
 	dir := filepath.Join(home, "tmp", "pats-work-1")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	var out bytes.Buffer
-	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 0, false, false, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 0, false, false, textReport(&out)))
 	_, err := os.Stat(dir)
 	assert.NoError(t, err)
 	old := time.Now().Add(-p.t.leaseStale - time.Minute)
 	require.NoError(t, os.Chtimes(dir, old, old))
-	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 0, false, false, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 0, false, false, textReport(&out)))
 	_, err = os.Stat(dir)
 	assert.That(t, os.IsNotExist(err), "an old ownerless dir stayed")
 
 	// an owner file made and not yet written is the same.
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.WriteFile(dir+ownerSuffix, nil, 0o600))
-	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 0, false, false, TextReport(&out)))
+	require.NoError(t, p.cleanTemp(map[string]bool{}, nil, 0, false, false, textReport(&out)))
 	_, err = os.Stat(dir)
 	assert.NoError(t, err)
 }
@@ -275,10 +280,10 @@ func TestCleanCachedContainerImages(t *testing.T) {
 	r, calls := fakeImageDaemon(t, []daemonImage{used, base, parent, child}, users)
 	c := newContainer(testProcess(t), r, Options{Driver: "docker"})
 	var dry, out bytes.Buffer
-	_, err := testProcess(t).clean(context.Background(), c, CleanOptions{Place: "docker", All: true, DryRun: true, Report: TextReport(&dry)})
+	_, err := testProcess(t).clean(context.Background(), c, CleanOptions{Place: "docker", All: true, DryRun: true, Report: textReport(&dry)})
 	require.NoError(t, err)
 	assert.Len(t, *calls, 0)
-	_, err = testProcess(t).clean(context.Background(), c, CleanOptions{Place: "docker", All: true, Report: TextReport(&out)})
+	_, err = testProcess(t).clean(context.Background(), c, CleanOptions{Place: "docker", All: true, Report: textReport(&out)})
 	require.NoError(t, err)
 	assert.EqualArrays(t, *calls, []string{"rmi pats-sbx:a", "rmi sha256:parent", "rmi " + sandboxRepo + ":v1 " + sandboxRepo + ":latest"})
 	assert.Equal(t, out.String(), "docker: kept image "+proxyRepo+":v1 (used by agent-1)\n"+
@@ -290,7 +295,7 @@ func TestCleanCachedContainerImages(t *testing.T) {
 	// --force takes the container using it first, then the image.
 	*calls = nil
 	out.Reset()
-	_, err = testProcess(t).clean(context.Background(), c, CleanOptions{Place: "docker", Force: true, Report: TextReport(&out)})
+	_, err = testProcess(t).clean(context.Background(), c, CleanOptions{Place: "docker", Force: true, Report: textReport(&out)})
 	require.NoError(t, err)
 	assert.EqualArrays(t, *calls, []string{"rm -f agent-1", "rmi pats-sbx:a", "rmi sha256:parent",
 		"rmi " + sandboxRepo + ":v1 " + sandboxRepo + ":latest", "rmi " + proxyRepo + ":v1"})
@@ -300,14 +305,14 @@ func TestCleanCachedContainerImages(t *testing.T) {
 	// would say "removed" on every clean.
 	*calls = nil
 	out.Reset()
-	_, err = testProcess(t).clean(context.Background(), c, CleanOptions{Place: "docker", All: true, Report: TextReport(&out),
+	_, err = testProcess(t).clean(context.Background(), c, CleanOptions{Place: "docker", All: true, Report: textReport(&out),
 		Pinned: []Resource{{Kind: "image", Name: "sha256:gone", Label: "gone:1"}}})
 	require.NoError(t, err)
 	assert.That(t, !strings.Contains(out.String(), "gone"), "a gone pinned image was reported:\n%s", out.String())
 
 	// a user an earlier step of the same clean takes, or would, frees it.
 	dry.Reset()
-	require.NoError(t, cleanCached(context.Background(), c, c, CleanOptions{Place: "docker", All: true, DryRun: true, Report: TextReport(&dry)},
+	require.NoError(t, cleanCached(context.Background(), c, c, CleanOptions{Place: "docker", All: true, DryRun: true, Report: textReport(&dry)},
 		map[string]bool{"sandbox agent-1": true}))
 	assert.ContainsString(t, dry.String(), "would remove docker image "+proxyRepo+":v1 (cached)\n")
 
@@ -317,7 +322,7 @@ func TestCleanCachedContainerImages(t *testing.T) {
 	r, calls = fakeImageDaemon(t, []daemonImage{base, parent, child, mine}, nil)
 	c = newContainer(testProcess(t), r, Options{Driver: "docker"})
 	out.Reset()
-	_, err = testProcess(t).clean(context.Background(), c, CleanOptions{Place: "docker", Force: true, Report: TextReport(&out)})
+	_, err = testProcess(t).clean(context.Background(), c, CleanOptions{Place: "docker", Force: true, Report: textReport(&out)})
 	require.NoError(t, err)
 	assert.Len(t, *calls, 0)
 	assert.Equal(t, out.String(), "docker: kept image pats-sbx:a (built on by mine:1)\n"+
@@ -330,7 +335,7 @@ func TestCleanCachedContainerImages(t *testing.T) {
 	r, calls = fakeImageDaemon(t, []daemonImage{base, parent, child, meta}, nil)
 	c = newContainer(testProcess(t), r, Options{Driver: "docker"})
 	out.Reset()
-	_, err = testProcess(t).clean(context.Background(), c, CleanOptions{Place: "docker", Force: true, Report: TextReport(&out),
+	_, err = testProcess(t).clean(context.Background(), c, CleanOptions{Place: "docker", Force: true, Report: textReport(&out),
 		Pinned: []Resource{{Kind: "image", Name: "sha256:child", Label: "pats-sbx:a"}}})
 	require.NoError(t, err)
 	assert.Len(t, *calls, 0)
