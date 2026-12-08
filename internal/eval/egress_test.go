@@ -110,6 +110,20 @@ func TestMergeEntries(t *testing.T) {
 	assert.Equal(t, string(b), `["a.test","b.test/x**",{"match":"b.test/x**","except":["/x/ok"]},{"match":"b.test/x**","except":["/x/ok","/x/y"]},"c.test"]`)
 }
 
+// COVER: mergeEntries must not append into the caller's slice, for the reason
+// mergeHosts must not (TestMergeHostsDoesNotAliasCaller), and spare capacity
+// is again what tells a copy from an append in place.
+func TestMergeEntriesDoesNotAliasCaller(t *testing.T) {
+	shared := make([]proxy.RawEntry, 1, 4)
+	shared[0] = proxy.RawEntry{Match: "base.test"}
+
+	first := mergeEntries(shared, proxy.Lines("a.test"))
+	second := mergeEntries(shared, proxy.Lines("b.test"))
+
+	assert.Equal(t, first[1].Match, "a.test")
+	assert.Equal(t, second[1].Match, "b.test")
+}
+
 func TestEffectivePolicy(t *testing.T) {
 	c := egressConfig(t)
 	pol, err := EffectivePolicy(c, "sxx", "", "")
