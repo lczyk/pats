@@ -5,10 +5,11 @@ on:
     branches: [ "main" ]
     paths-ignore:
       - '**/*.md'
+  # no paths-ignore here: ci-ok is a required check, and a pull request whose
+  # workflow never starts would wait on it forever. the changes job skips the
+  # rest for a markdown-only one.
   pull_request:
     branches: [ "main" ]
-    paths-ignore:
-      - '**/*.md'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -18,7 +19,36 @@ permissions:
   contents: read
 
 jobs:
+  # whether anything but markdown changed. a push is filtered by paths-ignore
+  # above, so only a pull request is looked at. a list that cannot be read
+  # fails the job, and ci-ok with it.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+    - name: Look for a change that is not markdown
+      id: diff
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_FILES: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+      run: |
+        set -euo pipefail
+        code=true
+        if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          files=$(gh api --paginate "$PR_FILES" --jq '.[].filename')
+          if [ -n "$files" ] && ! grep -qv '\.md$' <<< "$files"; then
+            code=false
+          fi
+        fi
+        echo "code=$code" >> "$GITHUB_OUTPUT"
+
   checks:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/checks.yml  # zizmor: ignore[self-repository] actionlint rejects $/
 
   # the lxd driver end to end on the runner's own lxd. the runner also runs
@@ -28,6 +58,8 @@ jobs:
   # the current lts and the next major: the rest api is additive, but the
   # behaviours the driver works around may not be.
   lxd-e2e:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -63,6 +95,8 @@ jobs:
   # the bwrap driver end to end: 26.04's bubblewrap is 0.11, with --overlay,
   # and its apparmor profile lets an unprivileged user make namespaces.
   bwrap-e2e:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     steps:
     - uses: actions/checkout@v7.0.1
@@ -84,6 +118,8 @@ jobs:
   # hidden dirs in $HOME (docs/spec/docker-snap-paths.md). stops the runner's
   # own docker so the snap owns the socket, and puts /snap/bin first on PATH.
   docker-snap:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v7.0.1
@@ -122,6 +158,8 @@ jobs:
   # the spread system tests (spread.yaml): pats from this tree in bread
   # containers on the runner's docker, per native arch.
   spread-bread:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -150,6 +188,8 @@ jobs:
   # hand after a release, so this goes red until it names the newest stable
   # release. then it audits it and installs it in the homebrew image.
   formula:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -174,6 +214,8 @@ jobs:
 
   # the workflows themselves only run on a push or a tag, so lint them here.
   actionlint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v7.0.1
@@ -186,6 +228,8 @@ jobs:
   # the security lint of the workflows: token scopes, injection through
   # templates, credentials left behind, actions the lockfile does not cover.
   zizmor:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
@@ -202,6 +246,8 @@ jobs:
   # workflow files (re-run `make actions-lock`) or if a pin no longer verifies
   # upstream.
   lockfile:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
@@ -217,3 +263,26 @@ jobs:
 
     - name: Verify the lockfile
       run: make actions-lock ARGS=--verify
+
+  # the one check main's ruleset requires, so it need not name every matrix
+  # job. always() lets a failed or cancelled job fail this one: a required
+  # check that is skipped counts as passed. a markdown-only pull request
+  # skips every job but changes, and passes. formula is left out: it follows
+  # the newest release, not the change.
+  ci-ok:
+    if: always()
+    needs: [ changes, checks, lxd-e2e, bwrap-e2e, docker-snap, spread-bread, actionlint, zizmor, lockfile ]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - name: Check every job passed
+      env:
+        RESULTS: ${{ join(needs.*.result, ' ') }}
+      run: |
+        echo "results: $RESULTS"
+        for r in $RESULTS; do
+          if [ "$r" != success ] && [ "$r" != skipped ]; then
+            echo "::error::a job ended as $r"
+            exit 1
+          fi
+        done
