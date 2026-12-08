@@ -46,7 +46,7 @@ release's `checksums.txt`; pre-releases are rejected.
 `lint_and_test.yml`'s `formula` job fails whenever `Formula/pats.rb` does not match the newest stable github release,
 then runs `./hack/brew_check.sh` (`brew style`, `brew audit --strict --online`, `brew install`, `brew test`) in the
 homebrew image. between a release publish and the formula commit, brew serves the previous version and the job stays
-red.
+red. `ci-ok`, the check `main` requires, does not need it, so the red job holds no merge.
 
 ## harness cli pins
 
