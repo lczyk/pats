@@ -136,10 +136,10 @@ func fetchBlob(ctx context.Context, repo *remote.Repository, desc ocispec.Descri
 	return f.Name(), nil
 }
 
-// fetchImageFile copies one file out of a public image's top layer, straight
-// from the registry: the lxd driver gets the proxy binary for the server's
-// arch this way, with no docker on the machine pats runs on. ref is
-// host/repo:tag; arch is a go arch.
+// fetchImageFile copies one file out of a public image's top layer straight
+// from the registry: lxd and bwrap get the pats binary for the target arch
+// this way without needing docker locally. ref is host/repo:tag; arch is a
+// go arch.
 func (reg registry) fetchImageFile(ctx context.Context, ref, arch, name, dst string) error {
 	repo, what, err := reg.repo(ref)
 	if err != nil {
@@ -149,8 +149,6 @@ func (reg registry) fetchImageFile(ctx context.Context, ref, arch, name, dst str
 	if err != nil {
 		return err
 	}
-	// the layer is downloaded whole and checked before anything in it is
-	// trusted; the binary goes in place only after.
 	layer, err := fetchBlob(ctx, repo, man.Layers[len(man.Layers)-1], filepath.Dir(dst), ref)
 	if err != nil {
 		return err

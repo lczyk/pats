@@ -319,13 +319,14 @@ func (e Entry) takesPath(p, rawQuery string) bool {
 }
 
 // denyReadings are the paths a deny is tried against: every reading of
-// urlPath, and the path as path.Clean leaves it, without the trailing slash
-// a reading keeps.
+// urlPath, plus path.Clean(urlPath) without the trailing slash resolvePath
+// keeps (origins may serve "/a/" as "/a"). path.Clean("") returns ".", which
+// is skipped because no request asked for it.
 func denyReadings(urlPath string) []string {
 	paths := []string{urlPath}
 	add := func(p string) {
 		if (p == "." && urlPath == "") || slices.Contains(paths, p) {
-			return // path.Clean("") is ".", which no request asked for
+			return
 		}
 		paths = append(paths, p)
 	}

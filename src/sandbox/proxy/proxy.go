@@ -1,8 +1,8 @@
 // Package proxy is a filtering forward proxy for sandboxed processes: CONNECT
-// for https, absolute-URI for http, allow/deny by host, and (for hosts named
-// by a url entry) tls termination with a per-run CA so requests are filtered
-// by full url. every request is audited as one json line. the policy grammar
-// is in rule.go; Serve (serve.go) is the entrypoint pats and the sidecar use.
+// for https, absolute-URI for http, allow/deny by host, and tls termination
+// with a per-run CA where full-url inspection or key substitution is needed.
+// every request is audited as one json line. the policy grammar is in
+// rule.go; Serve (serve.go) is the entrypoint pats and the sidecar use.
 package proxy
 
 import (
@@ -237,9 +237,9 @@ func resetConn(w http.ResponseWriter, d time.Duration) {
 	conn.Close()
 }
 
-// handleConnect tunnels https. hosts named by a url entry are not tunneled
-// blind: their tls terminates here (mitm) so each request is filtered by url.
-// everything else is piped as-is once the ClientHello names the CONNECT host.
+// handleConnect handles CONNECT requests: hosts requiring inspection or key
+// substitution go to handleMitm; everything else is tunnelled as-is once the
+// ClientHello matches the CONNECT host.
 func (p *Proxy) handleConnect(w http.ResponseWriter, req *http.Request) {
 	host, port := splitHostPort(req.Host, 443)
 	v := p.Rule.DecideHost(host, port)
@@ -513,8 +513,8 @@ type bufPool struct{ sync.Pool }
 func (p *bufPool) Get() []byte  { return p.Pool.Get().(*[32 << 10]byte)[:] }
 func (p *bufPool) Put(b []byte) { p.Pool.Put((*[32 << 10]byte)(b)) }
 
-// countReader counts the bytes read through it. the count is read while a
-// transport may still be sending the request body it wraps.
+// countReader tracks bytes read atomically because the count may be read
+// while a transport is still sending the wrapped request body.
 type countReader struct {
 	r io.ReadCloser
 	n atomic.Int64

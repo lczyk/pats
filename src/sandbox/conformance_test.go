@@ -38,7 +38,6 @@ type conformFake struct {
 
 func samePath(p string) string { return p }
 
-// printsAndExits is an agent a fake runs: it writes both streams and exits code.
 func printsAndExits(code int, out, errOut string) func(stdout, stderr io.Writer) error {
 	return func(stdout, stderr io.Writer) error {
 		io.WriteString(stdout, out)
@@ -153,7 +152,6 @@ func TestSessionConformance(t *testing.T) {
 	}
 }
 
-// tree lists the files under dir, for a failure message.
 func tree(dir string) []string {
 	var out []string
 	_ = filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {

@@ -1,38 +1,32 @@
 # sched
 
-a longest-first task scheduler. it knows nothing of pats: tasks are a key, a group, a round, an index and a limit,
-with a value of the caller's riding along. `internal/eval` uses it to start the pairs of `pats run` (see
-`docs/spec/repeats.md`, "dispatch order"), but nothing here depends on that, and it could move out as a module of its
-own without change.
+a longest-first task scheduler used by `internal/eval` to dispatch `pats run` pairs (see `docs/spec/repeats.md`,
+"dispatch order"). it has no dependency on pats: each task carries a key, group, round, index, limit and an opaque
+caller value.
 
 ## what it does
 
-it holds a queue of tasks and an estimate per key of how long that key's tasks take, and says which task to start
-next. the order:
+it queues tasks, estimates each key's runtime and picks which task to start next:
 
-1. a key with no estimate goes first. it may be the longest, and starting it learns its length soonest.
+1. keys with no estimate go first (they may be the longest, and running them learns their duration soonest).
 2. then the longest estimate.
 3. then the lower round, then the lower index.
 
-a key's estimate is the median of the durations its tasks reported here, else of the durations it was primed with. a
-task of the key still running raises it to at least how long that task has run, and a task's limit caps it. every task
-of a key shares the estimate, so of two tasks differing only in round the lower always starts first.
+a key's estimate is the median of its observed durations, or of its primed durations until one is observed. a running
+task of that key raises the estimate to at least its elapsed time, and a task's `Limit` caps it. since tasks that
+differ only in round share an estimate and group eligibility, lower rounds start before higher ones.
 
-it also keeps count of what runs: at most `Slots` at once, and at most `Caps[group]` of a group, which `Start`
-enforces. a task waiting on its group's cap does not hold back a later task of another group. a task added twice, or
-again while it runs, is queued once.
+it also tracks concurrency: at most `Slots` tasks run at once, and at most `Caps[group]` per group. a task waiting on
+its group cap does not block tasks in other groups. adding a task that is already queued or running is a no-op.
 
-## what it does not do
-
-it starts nothing and times nothing. it has no clock: every call that ranks takes the caller's `now`, and a task's
-duration is whatever the caller reports. so a test drives it with a fake clock and made-up durations, and the caller
-decides what counts as a duration (pats reports the agent's run, not its setup).
+it starts nothing and owns no clock: every ranking call takes the caller's `now`, and durations are whatever the caller
+reports (pats reports agent runtime, not setup).
 
 ## use
 
 ```go
 s := sched.New[string, job](sched.Options{Slots: 4, Caps: map[string]int{"gpu": 1}})
-s.Prime("build", 9*time.Minute, 11*time.Minute) // durations from before, if any
+s.Prime("build", 9*time.Minute, 11*time.Minute) // prior durations, if any
 s.Add(&sched.Task[string, job]{Key: "build", Group: "gpu", Round: 1, Index: 0, Limit: 20 * time.Minute, Value: j})
 
 type result struct {
@@ -42,33 +36,34 @@ type result struct {
 }
 done := make(chan result)
 for s.Queued() > 0 || s.Running() > 0 {
-	// start all it can; a full set of slots or a full group stops this,
-	// and the next task to end makes room.
+	// start all eligible tasks until slots or group caps fill;
+	// the next completion makes room.
 	for t := s.Peek(now()); t != nil && s.Start(t, now()); t = s.Peek(now()) {
 		go func() { took, ok := run(t); done <- result{t, took, ok} }()
 	}
 	if s.Running() == 0 {
-		break // what is left is in a group capped at 0
+		break // remaining tasks are in a group capped at 0
 	}
 	r := <-done
 	s.Done(r.t, r.took, r.ok)
 }
 ```
 
-- **`Peek(now)`** is the task to start next, nil when no slot is free, nothing is queued, or every queued task waits on
-  its group's cap. it stays queued, so a caller that decides not to start it (a budget said no) just stops asking.
-- **`Start(t, at)`** takes it off the queue as running since `at`, and says whether it did: not when it is not
-  queued, or the slots or its group are full by now (another goroutine took the room). start the task only on true.
-- **`Done(t, took, ok)`** ends it. with `ok`, `took` is a duration of its key, and the key's durations from here replace
-  what it was primed with. without, it only frees the slot (a task that failed before doing its work).
-- **`Drop(now)`** empties the queue and returns it in order, for a caller that stops.
-- **`Estimate(t, now)`**, **`Primed(key)`**, **`Queued()`** and **`Running()`** say where things stand.
+- **`Peek(now)`** returns the next runnable task, or nil if no slot is free, the queue is empty, or every queued task
+  is blocked by its group cap. the task stays queued, so a caller that decides not to run it (e.g. a budget cap) can
+  simply stop asking.
+- **`Start(t, at)`** marks `t` running since `at` and removes it from the queue. returns false if `t` is not queued or
+  capacity filled in the meantime; launch the task only on true.
+- **`Done(t, took, ok)`** releases the slot. when `ok` is true, `took` is recorded for `t.Key` (replacing primed values);
+  when false, only the slot is freed (e.g. a task that failed before doing work).
+- **`Drop(now)`** clears and returns the remaining queue in dispatch order.
+- **`Estimate(t, now)`**, **`Primed(key)`**, **`Queued()`** and **`Running()`** inspect current state.
 
-it is safe to call from several goroutines, though the order only means something when one goroutine drives it, as
-pats's dispatcher does.
+all methods are safe for concurrent use, though dispatch order is only meaningful when one goroutine drives `Peek` and
+`Start`.
 
 ## tests
 
-`sched_test.go` drives it on a fake clock: the order, medians, priming replaced by durations seen, the running floor,
-limits, slots, group caps, stray calls, a simulator that runs tasks to their end (learning the order, and ending sooner
-than round by round), a randomised check that rounds always start in order, and concurrent use under `-race`.
+`sched_test.go` uses a fake clock to verify dispatch order, medians, observed durations replacing primed ones, the
+running floor, limits, slots, group caps, stray calls, end-to-end simulation, randomised round-ordering checks and
+concurrent use under `-race`.

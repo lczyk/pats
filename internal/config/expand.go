@@ -54,8 +54,8 @@ func (c *Config) sets(kind string) map[string][]string {
 	return out
 }
 
-// One resolves an name that must name exactly one item of the kind (an agent's
-// sandbox, a scorer's agent): the item name, or an error naming the problem.
+// One resolves a name that must identify exactly one item of the kind (an
+// agent's sandbox, a scorer's agent), returning the item name or an error.
 func (c *Config) One(kind, name string) (string, error) {
 	names, ok := c.sets(kind)[name]
 	switch {

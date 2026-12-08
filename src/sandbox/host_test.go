@@ -139,7 +139,6 @@ func TestHostExecGroup(t *testing.T) {
 	assert.ErrorIs(t, err, ErrLaunch)
 }
 
-// assertGone waits briefly for the pid in file to be gone.
 func assertGone(t *testing.T, file string) {
 	t.Helper()
 	b, err := os.ReadFile(file)
@@ -412,7 +411,7 @@ func TestCopyTreeStaysInside(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(got), "new")
 
-	// into a directory of its own: copied once, not into itself for ever.
+	// into a directory of its own: copied once, not into itself forever.
 	require.NoError(t, copyInto(src, filepath.Join(src, "d", "out")))
 	got, err = os.ReadFile(filepath.Join(src, "d", "out", "d", "victim"))
 	require.NoError(t, err)

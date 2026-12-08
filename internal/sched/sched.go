@@ -1,26 +1,19 @@
-// Package sched orders tasks so the longest start first.
+// Package sched orders queued tasks longest-first so long tasks do not start
+// last and run alone at the tail while other slots sit idle.
 //
-// a Scheduler holds a queue of tasks and a running estimate of how long
-// the tasks of each key take. it starts nothing and times nothing: its
-// caller asks for the next task to start (Peek), says it started it and
-// when (Start), and reports it ended with how long it took (Done). every
-// call that ranks takes the caller's now, so the caller owns the clock. the order is longest first, so a long task does not start
-// last and run alone at the tail while the other slots sit idle:
+// a Scheduler tracks duration estimates per key without running or timing
+// tasks itself: the caller owns the clock and drives Peek, Start and Done.
+// tasks are ranked as follows:
 //
-//   - a key with no estimate (nothing primed, nothing ended, nothing
-//     running) goes first: it may be the longest, and starting it learns
-//     its length soonest.
-//   - then the longest estimate. a key's estimate is the median of the
-//     durations its tasks reported here, else of those it was primed with;
-//     a task of it still running raises it to at least how long that task
-//     has run; and a task's limit caps it.
-//   - then the lower round, then the lower index.
+//   - unknown keys first (nothing primed, finished or running), to learn
+//     their length early.
+//   - longest estimate next: the median of finished durations (falling back to
+//     primed ones), raised to at least the elapsed time of any running task of
+//     that key, and capped by the task's Limit.
+//   - lower Round, then lower Index.
 //
-// every task of a key shares its estimate, so of two tasks differing only
-// in round the lower always starts first.
-//
-// a Scheduler is safe for use from several goroutines, though its order is
-// only meaningful when one goroutine drives it.
+// a Scheduler is safe for concurrent use, though its ordering is only
+// meaningful when driven by one goroutine.
 package sched
 
 import (

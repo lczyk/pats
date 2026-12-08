@@ -128,7 +128,6 @@ func TestMitmE2E(t *testing.T) {
 	}
 }
 
-// rtFunc adapts a func to http.RoundTripper.
 type rtFunc func(*http.Request) (*http.Response, error)
 
 func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -257,11 +256,10 @@ func TestMitmAuditResolved(t *testing.T) {
 	}
 }
 
-// COVER: handleMitm's half of the raw-200-write fix -- see the matching
-// comment on handleConnect's TestHandleConnectNoFramingHeaders in
-// proxy_test.go. Go's http.Transport waits for the full CONNECT response
-// before it starts its TLS handshake, so a lenient client never notices a
-// regression here; the connect helper's raw read does.
+// COVER: handleMitm writes the raw CONNECT 200 status line without framing
+// headers (see TestHandleConnectNoFramingHeaders in proxy_test.go). go's
+// http.Transport waits for the full CONNECT response before starting tls, so a
+// lenient client misses regressions; the raw connect helper catches them.
 func TestMitmNoFramingHeaders(t *testing.T) {
 	p, _, _ := mitmProxy(t, "mitm.test", http.DefaultTransport)
 	proxy := httptest.NewServer(p)
@@ -310,15 +308,9 @@ func (c *coalesceConn) Read(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
-// COVER: handleMitm's half of the pipelined-bytes fix -- see the matching
-// comment on handleConnect's TestHandleConnectPipelinedBytes in
-// proxy_test.go. coalesceConn (above) forces the CONNECT request line and
-// the client's TLS ClientHello into the same underlying Write call, so the
-// bytes genuinely arrive together at the syscall level, the same way a real
-// client pipelines its ClientHello without waiting for the CONNECT 200.
-// handleMitm must read those bytes back out of Hijack's bufio.Reader (the
-// bufConn wrapping) when building its tls.Server, or the handshake stalls
-// forever waiting for bytes that already arrived.
+// COVER: handleMitm reads pipelined ClientHello bytes out of Hijack's
+// bufio.Reader (see TestHandleConnectPipelinedBytes in proxy_test.go), or
+// the tls handshake stalls waiting for bytes that already arrived.
 func TestMitmPipelinedClientHello(t *testing.T) {
 	p, pool, _ := mitmProxy(t, "mitm.test", http.DefaultTransport)
 	proxy := httptest.NewServer(p)

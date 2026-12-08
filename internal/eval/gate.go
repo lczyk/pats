@@ -8,11 +8,10 @@ import (
 	"time"
 )
 
-// preflightGate holds every pair between its setup and its agent until every
-// credential preflight has settled (docs/spec/preflight-overlap.md, as
-// docs/spec/preflight-per-agent.md amends it). it opens for the agents that
-// passed; a pair of an agent that failed, or of any agent when the failure
-// is fatal, is discarded.
+// preflightGate holds every pair between setup and agent launch until all
+// credential preflights have settled (docs/spec/preflight-overlap.md,
+// docs/spec/preflight-per-agent.md). passing agents proceed; dropped agents
+// (or all agents on a fatal failure) are discarded.
 type preflightGate struct {
 	ch      chan struct{} // closed once settled
 	once    sync.Once
@@ -23,7 +22,7 @@ type preflightGate struct {
 
 func newPreflightGate() *preflightGate { return &preflightGate{ch: make(chan struct{})} }
 
-// settle opens the gate for every agent but dropped, or for none.
+// settle opens the gate for all agents except dropped, or for none when fatal.
 func (g *preflightGate) settle(dropped map[string]bool, fatal bool, at time.Time) {
 	g.once.Do(func() {
 		g.dropped, g.fatal, g.at = dropped, fatal, at
@@ -77,7 +76,6 @@ func (g *preflightGate) open(agent string) bool {
 // whatever becomes of the pair.
 var errLocal = errors.New("the run dir")
 
-// local marks err as errLocal.
 func local(err error) error {
 	if err == nil {
 		return nil

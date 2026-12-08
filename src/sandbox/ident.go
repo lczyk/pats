@@ -11,8 +11,8 @@ import (
 // and pid namespace of the process that holds the lease. the lease says
 // host and pid; the identity says which kernel's pid space that pid is in,
 // so a sweep at the next run's start can tell for certain that the pid is
-// gone (docs/spec/run-sweep.md). a separate file, b/c an older pats reads
-// the lease's whole rest of line as its pid.
+// gone (docs/spec/run-sweep.md). kept in a separate file because older pats
+// releases parse the rest of the lease line as a pid.
 
 const identSuffix = ".ident"
 
@@ -26,7 +26,6 @@ func identity() string {
 	return boot + " " + ns
 }
 
-// identPath is the identity file beside a lease file.
 func identPath(lease string) string {
 	return strings.TrimSuffix(lease, leaseSuffix) + identSuffix
 }
@@ -41,7 +40,6 @@ func writeIdent(lease string) error {
 	return os.WriteFile(identPath(lease), []byte(id+"\n"), 0o644)
 }
 
-// readIdent is the identity beside a lease, "" when there is none.
 func readIdent(lease string) (string, error) {
 	b, err := os.ReadFile(identPath(lease))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -50,7 +48,6 @@ func readIdent(lease string) (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
-// removeIdent removes the identity beside a lease, if any.
 func removeIdent(lease string) {
 	_ = os.Remove(identPath(lease))
 }

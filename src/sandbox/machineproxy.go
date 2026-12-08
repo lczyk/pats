@@ -43,10 +43,9 @@ func ReadMachineProxy(getenv func(string) string) (*MachineProxy, error) {
 // under it.
 var machineProxy = sync.OnceValues(func() (*MachineProxy, error) { return ReadMachineProxy(os.Getenv) })
 
-// Machine is this process's MachineProxy.
+// Machine returns this process's MachineProxy, read once from the environment.
 func Machine() (*MachineProxy, error) { return machineProxy() }
 
-// chain is m's upstream, nil without one.
 func (m *MachineProxy) chain() *proxy.Chain {
 	if m == nil {
 		return nil
@@ -54,7 +53,6 @@ func (m *MachineProxy) chain() *proxy.Chain {
 	return m.Chain
 }
 
-// trust is m's certificates, nil without any.
 func (m *MachineProxy) trust() []byte {
 	if m == nil {
 		return nil

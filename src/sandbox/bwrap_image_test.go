@@ -29,7 +29,6 @@ import (
 	"github.com/lczyk/assert/require"
 )
 
-// entry is one tar entry of a crafted layer.
 type entry struct {
 	name, body, link string
 	typ              byte

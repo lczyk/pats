@@ -37,10 +37,6 @@ func (d *cleanDriver) Remove(_ context.Context, r sandbox.Resource) error {
 	return nil
 }
 
-// clean judges every place's runs by their leases: a live run stays, forced
-// or not, unless named; a dead one goes, sandboxes before networks; one this
-// host cannot judge stays unless forced. a place that cannot be listed is
-// skipped, and lease files stay while one is.
 func TestCleanAcrossPlaces(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
@@ -116,9 +112,6 @@ func TestCleanAcrossPlaces(t *testing.T) {
 	assert.That(t, !strings.Contains(out.String(), "bbbbbbbbbbbb"), "--run took another run:\n%s", out.String())
 }
 
-// clean --all also takes what a project's pins say pats pulled or built on
-// the daemon answering, an image: ref pulled by pats included; never what a
-// pin names that pats did not make, or another daemon's.
 func TestPinnedHere(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
@@ -143,8 +136,8 @@ func TestPinnedHere(t *testing.T) {
 	assert.EqualArrays(t, got, []string{"sha256:aaa ubuntu:24.04", "sha256:ddd " + short("sha256:ddd")})
 }
 
-// clean reads this host's client id and never makes or repairs one, dry run
-// or not, though judging a run compares owners.
+// clean only reads the client id and never creates or repairs it, even when
+// judging runs compares owners.
 func TestCleanWritesNoClientID(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)

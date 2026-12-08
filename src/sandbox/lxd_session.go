@@ -564,13 +564,12 @@ func (s *lxdSession) removeForRetry() error {
 	return errors.Join(errs...)
 }
 
-// readOnlyHeld refuses a read-only bind the agent user could swap out: a
-// copy sits in ordinary dirs, so whoever may write the dir above it could
-// rename it away and put a writable one in its place. that is a writable
-// bind above it, or a dir above it that the agent user owns, or that its
-// group or anyone may write without the sticky bit. the dirs are the ones
-// the path really goes through once every bind is in: a link an earlier
-// bind brought can lead it under a writable one.
+// readOnlyHeld refuses a read-only bind that the agent user could replace:
+// because binds are copied into ordinary directories, anyone able to write
+// an ancestor directory can rename the copy aside. that means any ancestor
+// under a writable bind, owned by the agent, or group/world-writable
+// without the sticky bit. checks follow symlinks after all binds are pushed
+// so a link inside one bind cannot route under a writable directory.
 func (s *lxdSession) readOnlyHeld(ctx context.Context) error {
 	var ro, rw []string
 	for _, b := range s.binds {

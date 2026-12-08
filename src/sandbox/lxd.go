@@ -157,19 +157,16 @@ func (l *lxd) prepareServer(ctx context.Context) error {
 	return nil
 }
 
-// setupServer pins the remote (everything after names it, so a publish lands
-// on the same server as the instance whatever the cli's default is), makes
-// the run's marker before anything else of the run exists, makes the pats
-// project on first use and finds the storage pool new instances get their
-// root disk from. every call is a read, an idempotent write or a create by
-// name, so each is tried again on a lost link: a create that meets "already
-// exists" is an earlier try's, landed with its answer lost (the marker's name
-// carries the run's token; the project is the one every run shares).
+// setupServer pins the remote (so later publishes land on the same server
+// regardless of the cli default), creates the run's lease marker before any
+// run resources exist, ensures the pats project exists, and finds the
+// default profile's root storage pool. each step is a read, an idempotent
+// write, or a named create retried on lost links ("already exists" on retry
+// means the earlier attempt landed).
 //
-// a setup that fails leaves the marker: whether this setup made it may not be
-// known, and the same server set up under another remote name may have
-// adopted it. a marker with nothing beside it and a lease never renewed is
-// pats clean's once the lease is stale.
+// a failed setup leaves the marker behind because it may have been adopted
+// under another remote name for the same server; pats clean removes stale
+// orphan markers.
 func (l *lxd) setupServer(ctx context.Context) (remote, pool string, err error) {
 	remote = l.o.Remote
 	if remote == "" {
@@ -225,10 +222,9 @@ func (l *lxd) createByName(ctx context.Context, args ...string) error {
 	})
 }
 
-// renew keeps the marker's lease fresh while the process lives (it wakes
-// every leaseWake and renews once leaseEvery has passed), and makes
-// the marker again when it is gone: a setup of the same server under
-// another remote name that failed removed it, or an admin did.
+// renew keeps the marker's lease fresh while the process lives (waking
+// every leaseWake and renewing once leaseEvery has passed), and recreates
+// the marker if it disappears (for example, deleted by an admin).
 func (srv *lxdServer) renew(t ticker, last time.Time) {
 	defer close(srv.done)
 	p := srv.l.p
@@ -548,14 +544,12 @@ func limitFlags(lim Limits) []string {
 	return args
 }
 
-// deleteInstance removes an instance of the pats project for good, within
-// ctx (the caller's bound). killing lxc does not stop the server's half of an
-// init, so an instance whose init was cut short (a deadline, ctrl+c) can
-// appear after a delete has already said it is not there; while an operation
-// on it still runs, or the query for them fails, the delete is retried until
-// it is over or ctx ends. the operations are read before each delete, not
-// after: a create that was over before the delete cannot finish after it
-// (docs/spec/fizz/lxd_delete.fizz). giving up, it says what it last saw.
+// deleteInstance removes an instance in the pats project within ctx.
+// killing lxc does not stop the server's side of an init, so an aborted
+// create can still finish after a delete returns not-found; retry while an
+// operation on the instance is running or cannot be queried. operations are
+// checked before each delete, not after, so a create finished before the
+// delete cannot land afterwards (docs/spec/fizz/lxd_delete.fizz).
 func (l *lxd) deleteInstance(ctx context.Context, name string) error {
 	start := l.p.clock.Now()
 	var lastDel, lastQuery error
@@ -591,7 +585,6 @@ func (l *lxd) deleteGone(name string) error {
 	return l.deleteInstance(ctx, name)
 }
 
-// orNone is err's text, or "none".
 func orNone(err error) string {
 	if err == nil {
 		return "none"

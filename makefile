@@ -143,7 +143,7 @@ actions-lock:  ## Re-pin the workflows' actions in .github/workflows/actions.loc
 
 ##@ images
 
-# matrix machinery kept so it scales, but only 26.04 is wired for now.
+# matrix supports multiple ubuntu versions; only 26.04 is configured.
 DOCKER   ?= docker
 REGISTRY ?= ghcr.io/lczyk/pats
 VERSION  := $(shell cat VERSION)

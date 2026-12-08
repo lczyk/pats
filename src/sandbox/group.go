@@ -15,7 +15,7 @@ import (
 // RunGroup runs cmd in its own process group, and a step's processes end
 // with it: the group is killed when ctx ends while it runs, and when the
 // script exits, so nothing it started in the background outlives it. the
-// output goes through pipes runGroup owns, drained only after that kill: a
+// output goes through pipes RunGroup owns, drained only after that kill: a
 // child left holding the output cannot keep the step waiting.
 func RunGroup(ctx context.Context, cmd *exec.Cmd) error {
 	var ours []*os.File // the child's ends, closed in this process once it has them

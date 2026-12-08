@@ -8,11 +8,10 @@ import (
 	"github.com/lczyk/pats/internal/version"
 )
 
-// pats publishes two images per release, both tagged v<version> by
-// publish_images.yml: the sandbox (harness clis on ubuntu) a config falls back
-// to when it names no image or build context, and the egress proxy (the
-// sibling src/sandbox/proxy package -- the two speak the PROXY_* env
-// protocol). :latest follows the newest stable release.
+// pats publishes two images per release, tagged v<version> by
+// publish_images.yml: the default sandbox (harness clis on ubuntu) and the
+// egress proxy (src/sandbox/proxy, speaking the PATS_EGRESS_* env protocol).
+// :latest tracks the newest stable release.
 const (
 	patsRegistry = "ghcr.io/lczyk/pats"
 	sandboxRepo  = patsRegistry + "/sandbox"
@@ -29,18 +28,12 @@ func ProxyImage(configured string) (image, warn string) {
 	return publishedImage(proxyRepo, configured, "set a sandbox proxy-image to pin")
 }
 
-// publishedImage resolves one of pats' published images and, when it can't pin to a
-// version, a warning to surface. a configured ref wins. otherwise the default
-// is repo:v<version> for this build's pats version -- the proxy's filtering
-// protocol and the sandbox's cli set are coupled to the binary, so :latest
-// could be a mismatched newer build. if the version isn't a release (dev,
-// dirty, unset -> no image was published for it), fall back to :latest and
-// return a warning naming the hint; the caller logs it once.
-//
-// version.Read hands over a bare semver (the module tag, else the VERSION
-// file), but a leading v is stripped anyway so a caller setting the version
-// by hand can't make release installs -- the ones that most need a matching
-// image -- the only builds that never pin.
+// publishedImage resolves one of pats's published images. a configured ref
+// wins; otherwise release builds pin to repo:v<version> because the proxy
+// protocol and sandbox cli set are coupled to the binary. non-release builds
+// (dev, dirty, unset) fall back to :latest with a warning naming hint.
+// a leading v is stripped before checking so manual version overrides still
+// pin on release builds.
 func publishedImage(repo, configured, hint string) (image, warn string) {
 	if configured != "" {
 		return configured, ""
@@ -63,11 +56,8 @@ func releaseBuild() bool {
 // version, one with published images.
 func IsRelease(v string) bool { return releaseVersion(strings.TrimPrefix(v, "v")) }
 
-// releaseVersion reports whether v is a tagged release: X.Y.Z, optionally
-// with an alpha / beta / rc pre-release (1.0.0-beta.1, 1.0.0-rc1) -- the shapes that
-// have a published v<version> image. anything else (empty, a dev or dirty
-// suffix, a pseudo-version) has none, so the caller falls back to :latest.
-// callers pass the version with any leading v already stripped.
+// releaseVersion reports whether bare semver v (X.Y.Z, optionally with an
+// alpha, beta, or rc pre-release) has a published v<version> image.
 func releaseVersion(v string) bool {
 	core, pre, _ := strings.Cut(v, "-")
 	parts := strings.Split(core, ".")

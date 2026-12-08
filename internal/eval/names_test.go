@@ -12,7 +12,6 @@ import (
 func TestGenerateNameDeterministic(t *testing.T) {
 	a, b := generateName("001-20260702"), generateName("001-20260702")
 	assert.Equal(t, a, b)
-	// different seed -> (almost certainly) different name; at minimum valid shape.
 	c := generateName("002-20260702")
 	assert.That(t, a != "" && c != "", "names non-empty", a, c)
 }
@@ -59,7 +58,6 @@ func TestResolveRunDir(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Base(got), "003-20260703-woven-sock")
 
-	// unknown -> error.
 	_, err = resolveRunDir(base, "no-such-run")
 	assert.Error(t, err, "not found")
 }

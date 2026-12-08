@@ -1,79 +1,54 @@
 # drivers behind build tags
 
-status: implemented. the `nohost` rule for host steps lands with `docs/spec/step-sandbox.md`.
+pats can omit optional sandbox drivers at compile time using go build tags, so a reduced build such as the strict
+snap (`docs/spec/snap.md`) leaves out drivers it cannot use.
 
-## problem
+## tags
 
-the strict snap (`docs/spec/snap.md`) is a pats with the host, bwrap and podman drivers left out. go leaves code out by
-build tags, and a tag can only leave out whole files. today the drivers are not whole files: each driver's file holds
-code the others use, `driver.go` names every driver, and callers outside `src/sandbox` branch on driver names. this
-spec draws the seams so that one tag line per driver file is the whole difference between builds.
+each tag is named for the driver it excludes:
 
-## the tags
+- `nohost`: leaves out the host driver (`src/sandbox/host.go`, `//go:build !nohost`) and disables host steps
+  (`docs/spec/step-sandbox.md`), so no user code runs in pats's own environment.
+- `nobwrap`: leaves out the bwrap driver (`src/sandbox/bwrap.go`, `src/sandbox/bwrap_image.go`, `//go:build !nobwrap`).
+- `nopodman`: leaves out podman (`src/sandbox/engine_podman.go`, `//go:build !nopodman`).
 
-- `nohost` leaves out the host driver and, with it, host steps (`docs/spec/step-sandbox.md`): no user code runs in
-  pats's own environment.
-- `nobwrap` leaves out the bwrap driver.
-- `nopodman` leaves out podman.
+using one tag per driver rather than a single profile flag keeps each exclusion self-describing. a native build sets
+no tags and includes every driver; the strict snap sets `nohost,nobwrap,nopodman`. docker and lxd have no tags
+because nothing needs a build without them.
 
-one tag per driver, named for what is gone, not a single `strict` profile: each reads on its own, and the snap sets
-all three. a native build sets none and is what pats is today. `pats --version` names the tags a build was made
-with.
+`pats --version` reads `-tags` from `debug.ReadBuildInfo()` (`internal/version/version.go`) and appends `(tags: ...)`
+when tags were set.
 
-## the seams
+## registry and seams
 
-each item is a `refactor:` that changes no behaviour, so the tree passes `make verify` after every one, before any tag
-exists.
+each driver registers itself from `init()` in its own file (`src/sandbox/drivers.go`), while helpers shared across
+drivers live in untagged files (`paths.go`, `copy.go`, `proxy_child.go`, `tmp.go`, `lxd.go`):
 
-1. **shared code leaves the driver files.** after it, `host.go`, `bwrap.go` and `bwrap_image.go` hold their driver
-   alone:
-   - `Paths`, `PathsOf`, `HomeMount`, `PrepareMount` (`host.go`), which eval uses for every driver, to `paths.go`.
-   - the `copy*` helpers (`host.go`), which bwrap uses too, to `copy.go`.
-   - `proxyChild`, `startProxyChild` (`host.go`), which bwrap uses too, to `proxy_child.go`.
-   - `HostLookPath` (`host.go`) to `paths.go`, with what it calls: `lookIn`, `envValue`, `hostEnv` and
-     `hostPassed`. it stays the same lookup (relative and empty `PATH` entries dropped), not `exec.LookPath`.
-   - `LXDDriver` (`bwrap.go`) to `lxd.go`.
-   - `removeTree` (`bwrap_image.go`), which `clean.go` and `tmp.go` use, to `tmp.go`.
-2. **a driver registry.** each driver file registers itself from `init()`: its name, its constructor, its traits
-   (below), an optional clean hook, and how it reopens a pin target. the last keeps `OpenTarget`'s split: lxd takes
-   the target's suffix as its remote and does not ask for a target back, while the engines and bwrap open with the
-   current options and must answer with the pinned target key and daemon. `newDriver` and `OpenTarget`
-   (`src/sandbox/driver.go`) look names up instead of switching on them. bwrap's leftover sweep in `clean.go`
-   (`newBwrapStore().sweepNew`) becomes its clean hook. `sandbox.Drivers()` lists what is registered.
-3. **podman as an engine entry.** podman is a variant of the container driver, not a driver of its own. its entry in
-   `engines` (`engines.go`), its `Target` branch (`container_driver.go`) and its `CONTAINER_HOST` /
-   `CONTAINER_CONNECTION` env (`engineRunner`, `driver.go`) move to `engine_podman.go`, through two new `engine`
-   fields: a target func and an env func. `config.IsContainer` asks the engine table, not the name.
-4. **traits, not names.** the `IsHost()` callers ask what they mean:
-   - `Unboxed`: the agent runs on the machine (`preflight.go`, `hosts.go`, `pair.go`, `init.go`,
-     `cmd/pats/egress.go`).
-   - `NoImages`: nothing to pin or build (`init.go`).
-   - `HostCLIs`: the harness cli comes from the host's `PATH` (`preflight.go`).
+- **driver registration:** `registerDriver` records a driver's constructor (`open`), pin-target reopener (`reopen`),
+  optional cache cleanup hooks (`sweep` for crashed unpacks and `purge` for `clean --all`, used by bwrap), and
+  `Traits`. `sandbox.Drivers()` returns the sorted names of compiled-in drivers, and `OpenTarget` / `newDriver` look
+  up drivers in the registry instead of switching on names.
+- **podman as an engine:** podman is an entry in the container engine table (`src/sandbox/engines.go`), registered by
+  `src/sandbox/engine_podman.go` via `registerEngine` with its own `target` and `env` functions. `sandbox.IsEngine`
+  queries the engine table rather than matching names.
+- **traits instead of driver names:** callers outside `src/sandbox` ask `sandbox.TraitsOf(driver)` before opening a
+  driver:
+  - `Unboxed`: the agent runs directly on the host machine (egress is advisory).
+  - `NoImages`: nothing to pin, pull, or build.
+  - `HostCLIs`: harness clis come from the host's `PATH`.
 
-   `sandbox.TraitsOf(driver)` answers from the registry, since eval asks before any driver is open. `config.IsHost`
-   goes.
-5. **config asks the registry.** `validate.go` checks a sandbox's driver against `sandbox.Drivers()`. a known driver
-   left out of this build reads `sandbox "x": driver "bwrap" is not in this build`, and an unknown one keeps today's
-   error. the per-driver key checks (`validateBwrap`, `validateHost`) stay, as schema. `internal/config` imports
-   only `src/sandbox/proxy` today, and `src/sandbox` does not import config, so there is no cycle.
-6. **tests follow the registry.** the cross-driver tables (`conformance_test.go`, `exec_test.go` and the rest) take
-   their rows from what is registered, and each driver's own test files carry its tag line. driver-specific test code
-   in shared files moves into a test file with the driver's tag: the bwrap adapter in `conformance_test.go`
-   (`bwrapConform`), the host subtests in `exec_test.go` (`hostOn`), the layer fuzz target in `fuzz_test.go`
-   (`unpackLayer`). shared helpers stay untagged. a tagged build runs the tests it can.
+## config validation
 
-## the tag commit
+- **missing drivers (`internal/config/validate.go`):** `validateSandboxes` checks each sandbox's driver against
+  `sandbox.Drivers()`. a known driver excluded from the build fails load with
+  `sandbox "<name>": driver "<driver>" is not in this build`, whereas an unknown name reports an unknown driver.
+  per-driver schema checks remain active in every build.
+- **host steps (`internal/config/steps.go`):** host steps (`stage`, `prompt-cmd`, `collect`, `score`) are allowed
+  without a `step-sandbox` only when a registered driver has `Traits.Unboxed`. in a `nohost` build, any host step
+  without a `step-sandbox` fails load with `<what>: <step> needs a step-sandbox: this build runs no host steps`.
 
-one `feat:` after the seams:
+## ci and tests
 
-- `//go:build !nohost` on `host.go` and its tests, `!nobwrap` on `bwrap*.go` and theirs, `!nopodman` on
-  `engine_podman.go` and its tests.
-- `nohost` also rejects host steps at load (`docs/spec/step-sandbox.md`), so the rule lives in config behind the
-  same tag: one small file per side of it.
-- ci gains a job that vets and tests with `-tags nohost,nobwrap,nopodman`, so a tagged build cannot rot.
-- `pats --version` prints the tags, from what the toolchain records in the build info.
-
-## not in this
-
-- the snap itself, the step sandbox, and any driver behaviour. a native build behaves as today.
-- a tag for docker or lxd. nothing needs a build without them yet.
+driver-specific test files carry the matching `//go:build` tag, and cross-driver test tables draw from
+`sandbox.Drivers()`. `.github/workflows/checks.yml` runs a `tagged` job (`go vet -tags nohost,nobwrap,nopodman ./...`
+and `go test -race -tags nohost,nobwrap,nopodman ./...`) on every change and release so reduced builds stay green.

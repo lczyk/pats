@@ -293,16 +293,15 @@ func (e Entry) spared(method, urlPath, rawQuery string) *Entry {
 	return nil
 }
 
-// sparesURL holds the item to every reading of the path, and to each with
-// its trailing slash dropped, as a deny is tried against the path: "/a/b/.."
-// resolves to "/a/", which an origin may serve as "/a". a reading that holds
-// a "?" of its own (sent as "%3F") is spared by nothing: it would read as
-// the query an item spells.
+// sparesURL holds the item to every reading of urlPath and its path.Clean
+// form (dropping trailing slashes and skipping path.Clean(""), as
+// denyReadings in rule.go does). a reading containing a literal "?" (sent as
+// "%3F") is never spared, since it would match a spelled query.
 func (e Entry) sparesURL(urlPath, rawQuery string) bool {
 	for _, r := range readings(urlPath) {
 		for _, p := range []string{r.path, pathpkg.Clean(r.path)} {
 			if p == "." && r.path == "" {
-				continue // path.Clean("") is ".", which no request asked for
+				continue
 			}
 			if strings.ContainsRune(p, '?') || !e.admitsPath(p, rawQuery) {
 				return false

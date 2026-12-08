@@ -94,7 +94,6 @@ func nestedMessage(r *NestedResult) string {
 // lxdProbeDir is where the probe binary goes in the instance, for its run.
 const lxdProbeDir = "/usr/local/lib/pats"
 
-// unameArch maps uname -m to a go arch.
 func unameArch(m string) (string, error) {
 	switch m {
 	case "x86_64":
@@ -171,7 +170,6 @@ func (s *lxdSession) probeNested(ctx context.Context, n Nested) *NestedResult {
 	return r
 }
 
-// probeSource names where proxyBinary takes the probe binary from.
 func (s *lxdSession) probeSource(arch string) string {
 	if s.l.o.ProxyBin != "" {
 		return s.l.o.ProxyBin
@@ -183,5 +181,4 @@ func (s *lxdSession) probeSource(arch string) string {
 	return img
 }
 
-// Nested is what the session found of its nested declaration.
 func (s *lxdSession) Nested() *NestedResult { return s.nested }

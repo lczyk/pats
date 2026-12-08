@@ -9,7 +9,7 @@ import (
 	"github.com/lczyk/pats/internal/version"
 )
 
-// TestImagePinsEveryVersionShape covers every version string Image may be
+// TestImagePinsEveryVersionShape covers every version string ProxyImage may be
 // handed: the bare semver version.Read produces (a tag, with any pre-release
 // suffix), plus the raw toolchain shapes (v-prefixed, dirty, pseudo-version,
 // devel) in case a caller sets the version by hand.
@@ -66,7 +66,6 @@ func TestSandboxImage(t *testing.T) {
 	assert.ContainsString(t, warn, "image:")
 }
 
-// TestImageConfiguredWins keeps the override ahead of any version logic.
 func TestImageConfiguredWins(t *testing.T) {
 	saved := version.Info
 	t.Cleanup(func() { version.Info = saved })

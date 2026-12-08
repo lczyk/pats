@@ -69,8 +69,6 @@ func (reg registry) image(ctx context.Context, ref, arch string) (*remoteImage, 
 		layers: man.Layers, env: cfg.Config.Env}, nil
 }
 
-// fetchLayer downloads a layer whole into a temp file under dir and checks it
-// against its digest before anything reads it.
 func (ri *remoteImage) fetchLayer(ctx context.Context, l ocispec.Descriptor, dir string) (string, error) {
 	return fetchBlob(ctx, ri.repo, l, dir, ri.ref)
 }
@@ -108,7 +106,6 @@ func layerReader(file, mediaType string) (io.ReadCloser, error) {
 // more, and what the zstd cli reads without being told to.
 const zstdMaxWindow = 128 << 20
 
-// zstdLayer is a zstd layer's tar stream and the file it is read from.
 type zstdLayer struct {
 	*zstd.Decoder
 	file *os.File
@@ -119,7 +116,6 @@ func (z zstdLayer) Close() error {
 	return z.file.Close()
 }
 
-// bwrapStore is the bwrap driver's image store.
 type bwrapStore struct{ dir string }
 
 func newBwrapStore() (bwrapStore, error) {
@@ -228,7 +224,6 @@ func (st bwrapStore) lock(ctx context.Context, id string, exclusive, nowait bool
 	return lockAt(ctx, st.lockFile(id), exclusive, nowait)
 }
 
-// lockAt is lock for the lock file at path.
 func lockAt(ctx context.Context, path string, exclusive, nowait bool) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err

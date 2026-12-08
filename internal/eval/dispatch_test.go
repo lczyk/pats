@@ -20,7 +20,6 @@ import (
 
 func key(task string) historyKey { return historyKey{agent: "a", task: task} }
 
-// the agent's time under a timeout of 0 is the limit; neither is none.
 func TestEffectiveTimeout(t *testing.T) {
 	a := config.Agent{Budget: config.Budget{Time: time.Minute}}
 	assert.Equal(t, effectiveTimeout(a, config.Task{Timeout: "0"}), time.Minute)
@@ -29,8 +28,6 @@ func TestEffectiveTimeout(t *testing.T) {
 	assert.Equal(t, effectiveTimeout(a, config.Task{Timeout: "5m"}), time.Minute)
 }
 
-// a run reads what history it can: what cannot be read is left out without
-// a word; the dry run's reading stops on it.
 func TestReadHistoryLenient(t *testing.T) {
 	base := t.TempDir()
 	write := func(run, agent, task, body string) {
@@ -57,8 +54,6 @@ func TestReadHistoryLenient(t *testing.T) {
 	assert.Error(t, err, "metadata.json")
 }
 
-// the warning names the repeats begun with pairs not started, and those
-// never begun.
 func TestNotStartedText(t *testing.T) {
 	for want, reps := range map[string][]repeatRun{
 		"3 pair(s) of runs 1-2/3 and 1 more run(s) (2 pair(s))": {{dir: "a", notStarted: 1}, {dir: "b", notStarted: 2}, {notStarted: 2}},
@@ -152,9 +147,6 @@ func gatedSandbox(t *testing.T, g *gate) {
 	t.Cleanup(func() { newSandbox = old })
 }
 
-// repeats overlap: with a slow pair and a fast one, the slow pair of
-// repeat 2 starts while repeat 1's is still running, and the invocation
-// returns only once both end.
 func TestRunRepeatsOverlap(t *testing.T) {
 	g := newGate(func(p string) bool { return p == "slow" })
 	gatedSandbox(t, g)
@@ -197,8 +189,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: tvx}}}
 	assert.ContainsString(t, out.String(), "dispatch: longest first, history for 0 of 2 pair(s)")
 }
 
-// a pair held back by its sandbox's max_parallel lets a later pair of
-// another sandbox start, and the cap holds across repeats.
 func TestDispatchSandboxCap(t *testing.T) {
 	g := newGate(func(p string) bool { return p == "xx" || p == "yy" })
 	g.group = func(p string) string {
@@ -241,8 +231,6 @@ s2: {kind: suite, items: {s2: {agents: ab, tasks: tz}}}
 	assert.Equal(t, g.groupMost["sa"], 1)
 }
 
-// a run dir that cannot be made stops the queue: the running pair ends,
-// nothing further starts, and the invocation fails with that error.
 func TestDispatchRunDirFails(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root writes through a read-only dir")
@@ -290,9 +278,6 @@ func pastRun(t *testing.T, dir, name string, durs map[string]float64) {
 	}
 }
 
-// history ranks the pairs from the first: with two slots, both repeats of
-// the longest pair start before anything else, their run dirs in repeat
-// order, and the rest follow once they end.
 func TestRunLongestFirstFromHistory(t *testing.T) {
 	g := newGate(func(p string) bool { return p == "t1x" })
 	gatedSandbox(t, g)
@@ -327,8 +312,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: tvx}}}
 	assert.ContainsString(t, out.String(), "INFO run 2/2: "+runs[2])
 }
 
-// a setup error names the pair's repeat; each repeat gets its own run dir,
-// and the same pair running in two at once sees its own run in stage.
 func TestRunRepeatLabelsAndRunEnv(t *testing.T) {
 	old := newSandbox
 	newSandbox = func(o sandbox.Options, s sandbox.SandboxOptions) (sandbox.Sandbox, error) {
@@ -358,9 +341,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	}
 }
 
-// a run dir that cannot be made while an earlier repeat's pair runs: that
-// pair ends before the invocation returns, with the error, and a cap it
-// passes on the way out is still warned of.
 func TestDispatchRunDirFailsWhileRunning(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root writes through a read-only dir")
@@ -414,9 +394,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: tvx}}}
 	assert.NoError(t, err)
 }
 
-// a cap reached while several repeats are under way: nothing further
-// starts in any, a repeat not begun makes no run dir, each begun repeat's
-// totals come once its running pair ends, and the warning counts both.
 func TestRunBudgetAcrossRepeats(t *testing.T) {
 	g := newGate(func(p string) bool { return p == "long" })
 	old := newSandbox

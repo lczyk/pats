@@ -48,12 +48,13 @@ type Result struct {
 	IsError                                                bool
 	ErrorMsg                                               string // what the harness said of its error, "" when it said nothing
 
-	// Said is whether a call that feeds the summary was made: without one,
-	// and with no failed line, the output was empty or not this format's.
+	// Said reports whether any line emitted summary data (tool, usage or
+	// error). when false and Errors is 0, the output was either empty or not
+	// in this harness's format.
 	Said bool
 
-	// Errors counts the lines whose run failed. FirstError is the first of
-	// them, on the 1-based line FirstErrorLine.
+	// Errors is the number of lines whose script execution failed. FirstError
+	// holds the first failure message and FirstErrorLine its 1-based line number.
 	Errors         int
 	FirstError     string
 	FirstErrorLine int
@@ -214,9 +215,9 @@ func (ps *Pass) outFinal(_ *starlark.Thread, b *starlark.Builtin, args starlark.
 	return starlark.None, nil
 }
 
-// outUsage adds its keywords to the totals, or with total=True replaces those
-// totals. every number is checked, and the totals it would make, before any
-// is changed: a bad one is an error that changes nothing.
+// outUsage adds its keyword arguments to the totals, or replaces the named
+// totals when total=True. all values and resulting totals are validated before
+// updating Result, so an error leaves totals unchanged.
 func (ps *Pass) outUsage(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if len(args) > 0 {
 		return nil, fmt.Errorf("%s: takes keywords only", b.Name())

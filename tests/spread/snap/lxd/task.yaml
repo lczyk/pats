@@ -9,9 +9,8 @@ environment:
   LXD_CHANNEL/latest: latest/stable
 
 execute: |
-  # the pair's agent runs under docker, and docker drops traffic on bridges it
-  # was not told about: lxd comes after it, and pats's bridges get the rules
-  # an admin adds on such a server (its hint, in the firewall task).
+  # the pair's agent runs under docker, whose FORWARD policy drops traffic on
+  # lxd bridges. allow pats's bridges through (tested directly in snap/firewall).
   engine docker-apt
   engine lxd
   for br in patsbr+ patsup; do

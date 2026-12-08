@@ -1,6 +1,7 @@
-// Package eval drives the run phase: expand the test-matrix and, per pair,
-// prepare a sandbox, run the agent in it, and collect outputs into a run dir.
-// (the score phase lands in a later phase.)
+// Package eval drives pats's evaluation lifecycle: initialising pinned
+// sandbox images (init), running suite pairs into a run dir (run), scoring
+// and judging outputs (score, judge), printing reports (report), and
+// listing or removing run artefacts (list, clean).
 package eval
 
 import (
@@ -52,7 +53,7 @@ type Options struct {
 	Budget  config.Budget // the invocation's caps; zero is none
 
 	live io.Writer // -vv's stream when Out is a pair's buffer (see liveStream)
-	// ledger is the invocation's spend (budget.md); nil counts nothing.
+	// ledger is the invocation's spend; nil counts nothing.
 	ledger *ledger
 	// prices is what the catalogue says each agent's model costs, for a
 	// harness that reports tokens and no cost; nil offline.
@@ -107,8 +108,9 @@ func Run(cfg *config.Config, opts Options) (_ string, err error) {
 		}
 		return "", err
 	}
-	// first output up front: the slow startup steps (image build, preflight) are
-	// otherwise silent, so a bare `pats run` looks hung until the first pair logs.
+	// first output up front: the slow startup steps (model check, sweep,
+	// preflight) are otherwise silent, so a bare `pats run` looks hung until the
+	// first pair logs.
 	lg.detail("%d pair(s) to run", len(pairs))
 	// behind the machine's own proxy every sandbox goes through it: said
 	// before the first pair, so a run behind a proxy is never a surprise.
@@ -381,11 +383,9 @@ type dispatch struct {
 
 	barOpen bool // openBar ran
 
-	// gate holds each pair between its setup and its agent until the
-	// credential checks settle; nil for none.
-	gate *preflightGate
-	// localErr is the first error of the run dir's own: a discarded pair's
-	// dir not removed, a write a discarded pair met.
+	gate *preflightGate // nil for none
+	// localErr is the first run-dir error from discarded pairs: a failed write,
+	// pair-dir removal, or empty run-dir removal.
 	localMu  sync.Mutex
 	localErr error
 }
@@ -515,9 +515,6 @@ func (d *dispatch) say(lv level, detail bool, format string, args ...any) {
 	fmt.Fprintln(d.opts.Out, s)
 }
 
-// run starts every pair it can and waits for every started one to end. it
-// returns the newest run dir made, and the error a run dir that could not
-// be made stopped it with.
 // openBar draws the progress region on a tty (total bar + a live line per
 // in-flight pair); otherwise (pipe/ci/tee) per-pair lines are plain. it is
 // up before anything writes beside the pairs, and closeBar takes it down
@@ -540,6 +537,9 @@ func (d *dispatch) closeBar() {
 	}
 }
 
+// run starts every pair it can and waits for every started one to end. it
+// returns the newest run dir made, and any run-dir error (creating a run dir,
+// a discarded pair's write or pair-dir removal, or removing an empty run dir).
 func (d *dispatch) run(ctx context.Context) (string, error) {
 	if !d.barOpen {
 		d.openBar()
@@ -870,7 +870,6 @@ func (d *dispatch) notStartedText() string {
 	return what
 }
 
-// lockedWriter writes to w under mu.
 type lockedWriter struct {
 	mu *sync.Mutex
 	w  io.Writer
@@ -882,16 +881,10 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-// resolveJobs maps a Jobs option to a concrete worker count.
-//
-//	>0  -> that many
-//	0   -> 1 (serial; the zero-value default)
-//	<0  -> auto: autoN() (vm-accurate docker cpu count on macos for the run
-//	       phase; host cpus for the score phase, which never touches docker),
-//	       falling back to host cpus when autoN() reports < 1, clamped to
-//	       [1,8]. pairs and scores are network-bound (model round-trips), so cpu is
-//	       a rough proxy, not a real limit -- the clamp stops a big box from
-//	       hammering the daemon + tripping rate-limits.
+// resolveJobs maps a Jobs option to a worker count: >0 as given, 0 as 1
+// (serial), <0 as autoN() (falling back to host cpus when < 1) clamped to
+// [1, 8]. pairs and scores are network-bound, so the clamp stops a big box
+// from hammering the daemon and tripping rate limits.
 func resolveJobs(j int, autoN func() int) int {
 	if j > 0 {
 		return j
@@ -927,8 +920,7 @@ func autoCPUs(ctx context.Context, cfg *config.Config, pairs []config.TestPair) 
 	return h.CPUs(ctx)
 }
 
-// machineProxy is the machine's proxy as pats found it; a var so tests set
-// one.
+// machineProxy is swappable in tests.
 var machineProxy = sandbox.Machine
 
 // slots bounds the agent calls running at once: -j run-wide, and a
@@ -1023,7 +1015,7 @@ func relToCwd(p string) string {
 	return p
 }
 
-// makeRunDir is nextRunDir, or a test's stand-in.
+// makeRunDir is swappable in tests.
 var makeRunDir = nextRunDir
 
 // nextRunDir creates and returns base/<nnn>-<yyyymmdd>-<adj>-<noun>: a

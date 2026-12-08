@@ -22,7 +22,6 @@ type fakeDImage struct {
 	labels  map[string]string // from --label
 }
 
-// fakeRegistryImage is what a pull of a ref brings.
 type fakeRegistryImage struct{ id, digest string }
 
 func fakeImageID(s string) string {

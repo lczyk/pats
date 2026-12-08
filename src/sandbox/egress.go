@@ -45,16 +45,9 @@ func agentName(workdir string) string {
 	return namePrefix + "agent-" + filepath.Base(workdir)
 }
 
-// setupEgress applies a Spec's egress policy and returns the extra `docker run`
-// args for the agent container, plus a teardown (nil when nothing to tear down).
-//
-//	open  -> open network, no-op
-//	none  -> --network none
-//	proxy -> internal network + proxy sidecar; agent reaches the net only via
-//	         the proxy, which filters by the policy and writes a json audit.
-//
-// env is what every exec in the session gets under its own: the machine's
-// proxy, in an open sandbox behind one.
+// setupEgress returns the container run flags, per-exec base env (the
+// machine's proxy in an open sandbox), and teardown (nil when unused) for
+// spec.Egress.
 func (c *container) setupEgress(ctx context.Context, spec Spec) (netArgs []string, env map[string]string, teardown func(), err error) {
 	switch {
 	case spec.Egress.None:

@@ -1,4 +1,4 @@
-# on a release tag: build and lint and test it, build the tarballs (make dist)
+# on a release tag: build, lint and test it, build the tarballs (make dist)
 # and publish them as a github release, with notes generated from the pull
 # requests since the previous tag. independent of the snap (snap.yml) and the
 # images (publish_images.yml), which the same tag starts.
@@ -76,7 +76,7 @@ jobs:
         if-no-files-found: error
 
   # a draft until every asset is up, so a failed upload never leaves a public
-  # release half done. a pre-release iff the version has a suffix.
+  # release half done. marked as a pre-release when the version has a suffix.
   release:
     needs: dist
     runs-on: ubuntu-24.04
@@ -97,8 +97,8 @@ jobs:
         name: dist
         path: dist
 
-    # github starts generated notes at the previous release, and most tags
-    # have none, so start them at the previous tag.
+    # github starts generated notes at the previous release; passing the
+    # previous tag covers tags that had no github release.
     - name: Create the draft
       run: |
         if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then

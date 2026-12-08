@@ -1,7 +1,6 @@
 # egress
 
-how a pats sandbox reaches the network, and how to run the egress proxy on its own. the design history is in
-`docs/proposals/egress-1x.md`.
+how a pats sandbox reaches the network, and how to run the egress proxy on its own.
 
 ## why
 
@@ -38,7 +37,7 @@ sandbox:
         deny-response: 403         # 403 | 404 | reset | timeout
         deny-message: |            # what a 403 refusal says. absent: a default. "": the bare 403
           this environment has no access to that source.
-        allow-private: false       # true lets entries name loopback, link-local and rfc1918 targets
+        allow-private: false       # true allows loopback, private (rfc1918, fc00::/7), link-local, multicast and cgnat
         image: ghcr.io/...         # the sidecar image (container drivers)
       env:                         # extra environment for the agent, under what pats sets
         DENO_CERT: /sbx-ca/bundle.pem
@@ -51,44 +50,46 @@ sandbox:
   host or lan numbered out of global addresses is not covered: it looks like the internet from here.
 - **precedence** a deny match always wins, then an allow match, then `default`. both lists apply under both postures.
   a bare host in `allow` under `default: allow` can never matter and is a load error.
-- **url entries** a glob matches the whole path (and the query, when the glob names one). `*` matches within one path
-  segment, never `/`, and `**` matches anything, `/` included, as gitignore reads them: `github.com/*/repo**` pins the
-  owner segment and takes the repo and all below it, where `github.com/**/repo**` would also catch
-  `github.com/x/docs/repo`. a `*` that should cross segments is a `**`. a regexp is unanchored unless you anchor it. a
-  `..` in the request path does not dodge an entry: each is tried against the path as sent and as an origin resolves
-  it (dot segments and doubled slashes gone), and against both again as an origin reads them that drops a segment's
-  `;parameters`, takes a backslash for a slash, folds a slash or a dot written another way, or decodes the path
-  twice. a `deny` takes the request when any of these matches, an `allow` admits it only when all do, so neither
-  `/public/../private` nor `/public/..;/private` passes for `/public/**`. an `allow` that itself writes a `;` or a
-  backslash means the path as sent, and is held to the other reading only where that uncovers a dot segment. a path
-  that is no text (bytes that are no utf-8, a control character) is taken by every url `deny` on its host and admitted
-  by no url `allow`. in an `allow` no wildcard takes the `?` before
-  the query: the query is matched only through a `?` the entry spells (`/search?q=*`, `~^/search\?q=`), and a regexp's
-  match has to begin in the path, so a query cannot stand in for it. an `allow` url entry matches the path
-  case-sensitively, a `deny` one case-insensitively, each erring toward closed. a host with `allow` url entries passes
-  only paths one of them admits.
-- **exceptions** an entry may be a mapping: `match`, the entry as a line writes it, and `except`, a list of url parts
-  it leaves alone. an item is a glob or a `~regexp` with an optional method prefix and no host: it applies wherever
-  `match` does. `match` must be a url entry. a deny takes what its `match` takes unless an item spares it, and a
-  spared request goes on to the other entries as if this one were not there. an allow admits what its `match` admits
-  unless an item withholds it, and another allow may still admit that: what must be out of reach whoever allows it
-  is a deny. an item is read the closed way for the list it is in. a deny's spares a request only when every reading
-  of the path matches, none waived, and each without its trailing slash too: case-sensitively, a regexp anchored to
-  the whole path, the query only through a `?` the item spells. so `/x/answers.git/info/refs/../../git-upload-pack`
-  is not spared by an exception for `info/refs`. an allow's withholds when any reading matches, case-insensitively,
-  a regexp anywhere in the path. an exception belongs to its entry: a deny still beats every allow, and a task's
-  exception does not open a path the sandbox denies. a harness's entries, in a machine file, stay lines. the design
-  is `docs/spec/egress-except.md`.
-- **when** a mapping entry may carry `when`: a starlark script asked about the request, one line or many, which
-  answers by calling `out.match(True)` or `out.match(False)` once, as a harness's `parse` says what it means by
-  calling `out`. it sees `req` (`method`, `scheme`, `host`, `port`, `path`, `query`, `params` and `headers`, the last
-  two dicts of tuples, `params` under its names as sent and `headers` under lower-case ones) and `re` (`search`,
-  `findall`), nothing else. it narrows its entry, and needs a url `match`: a deny takes a request when one reading of
-  the path satisfies both, an allow admits it when every reading does. a `when` that fails (an error, a result that is
-  no bool, `out.match` not called or called twice, 100,000 steps spent) counts the closed way for where it sits and
-  closes its entry, not the request: the line carries `when_error`, a refusal by that entry `reason: when-error`, and
-  `metadata.json` counts `when_errors`. `pats egress check -H 'name: value'` hands it headers. the design is
-  `docs/spec/egress-when.md`.
+- **url entries** a glob matches the whole path (and the query, when the glob includes `?`). `*` matches within one
+  path segment, never `/`, and `**` matches across segments (`/` included), as in gitignore: `github.com/*/repo**`
+  pins the owner segment and matches the repo and everything under it, whereas `github.com/**/repo**` also matches
+  `github.com/x/docs/repo`. a regexp is unanchored unless you anchor it.
+
+  entries are evaluated against multiple normalised readings of the request path so traversal tricks cannot bypass
+  them: the path as sent, the resolved path (dot segments and doubled slashes collapsed), and variants that strip
+  `;parameters`, treat `\` as `/`, fold unicode slash and dot lookalikes, decode encoded slashes or dots, or
+  double-decode percent-escapes. a `deny` matches
+  if any reading matches; an `allow` matches only if every reading matches, so neither `/public/../private` nor
+  `/public/..;/private` passes `/public/**`. an `allow` entry that explicitly includes `;` or `\` matches the path as
+  sent, and is checked against the other readings only where they uncover a dot segment. a non-text path (invalid utf-8
+  or control characters) matches every url `deny` on its host and no url `allow`.
+
+  in an `allow`, wildcards never match the `?` before a query: a query is matched only when the entry explicitly
+  contains `?` (`/search?q=*`, `~^/search\?q=`), and a regexp match must start in the path so a query cannot stand in
+  for it. `allow` url entries match case-sensitively and `deny` entries case-insensitively, both failing closed. a host
+  with `allow` url entries passes only paths admitted by one of them.
+- **exceptions** a url entry may be a mapping with `match` (the entry as a string) and `except` (a list of url parts it
+  excludes). each `except` item is a glob or `~regexp` with an optional method prefix and no host; it applies wherever
+  `match` does. on a `deny`, a matching `except` spares the request so evaluation continues with the remaining entries
+  as if this deny were absent. on an `allow`, a matching `except` withholds the request from this entry, though another
+  `allow` can still admit it -- use `deny` for paths that must stay blocked unconditionally.
+
+  `except` items fail closed for their list. on a `deny`, an exception spares a request only if every normalised
+  reading of the path matches (none waived, including each reading without its trailing slash), case-sensitively, with
+  regexps anchored to the full path and queries matched only via an explicit `?`. for example,
+  `/x/answers.git/info/refs/../../git-upload-pack` is not spared by an exception for `info/refs`. on an `allow`, an
+  exception withholds when any reading matches, case-insensitively, with regexps matching anywhere in the path.
+  exceptions are scoped to their own entry: a `deny` still beats every `allow`, and a task's exception cannot open a
+  path the sandbox denies. harness entries in a machine file remain plain lines. see `docs/spec/egress-except.md`.
+- **when** a mapping entry with a url `match` may also carry `when`: a starlark script (one line or multi-line) that
+  narrows the entry by calling `out.match(True)` or `out.match(False)` exactly once. it sees only `req` (`method`,
+  `scheme`, `host`, `port`, `path`, `query`, `params` and `headers`, where `params` and `headers` are dicts of tuples
+  -- `params` with original keys, `headers` with lowercase keys) and `re` (`search`, `findall`). on a `deny`, the entry
+  matches when any path reading satisfies both `match` and `when`; on an `allow`, every reading must satisfy both. if
+  `when` fails (runtime error, non-bool result, `out.match` not called or called more than once, or exceeding 100000
+  steps), it fails closed for its entry without immediately failing the whole request: the audit line carries
+  `when_error`, a refusal from that entry gets `reason: when-error`, and `metadata.json` counts `when_errors`. pass
+  headers to `pats egress check` with `-H 'name: value'`. see `docs/spec/egress-when.md`.
 - **mitm** a url entry is the opt-in to tls termination for its host: the proxy presents a leaf from a per-run CA and
   filters each request. every other host is a tunnel the proxy never decrypts. the run CA's key reaches the proxy
   over env only and never touches disk.
@@ -104,19 +105,17 @@ sandbox:
   `default: allow`, every host reached -- except the harness's own (its inference api is never decrypted for it; an
   explicit url entry on such a host still mitm's it, and the posture applies to what it shows). an entry can carry a
   method prefix, which needs a url part: `POST api.github.com/graphql` in `allow` admits that method there whatever
-  the posture, `PUT,PATCH github.com/**` in `deny` refuses only those methods. absent, every method passes and nothing
-  extra is inspected.
-
+  the posture,   `PUT,PATCH github.com/**` in `deny` refuses only those methods. absent, every method passes and nothing extra is
+  inspected.
 - **refusals** under `deny-response: 403`, the default, a refused request is answered
   `403 Blocked by network policy, do not retry` with a few lines of text: the refusal is a decision and not a fault,
   retrying will not change it, and a way round it is not wanted. the reason phrase is what python's `urllib` and wget
   show, the body what curl and git show, and a refused CONNECT shows curl and git neither. the answer is the same for
   every refusal and names no entry: that stays in the audit. `deny-message` sets the body: utf-8, at most 2048 bytes,
-  no control character but a newline. `deny-message: ""` is the refusal of pats before 1.3, `403 Forbidden` and
-  `egress denied`, for a run that must compare with an older one. beside another `deny-response` it is a load error:
-  `404`, `reset` and `timeout` are there to look like the network, and say nothing. a 403 with its message ends the
-  connection it was asked on. the text a pair's agent was shown is `deny_message` in the effective policy in its
-  `metadata.json`. the design is `docs/spec/refusal-message.md`.
+  no control character but a newline. `deny-message: ""` selects the bare `403 Forbidden` / `egress denied` refusal.
+  beside another `deny-response` it is a load error: `404`, `reset` and `timeout` are there to look like the network,
+  and say nothing. a 403 with its message ends the connection it was asked on. the text a pair's agent was shown is
+  `deny_message` in the effective policy in its `metadata.json`. the design is `docs/spec/refusal-message.md`.
 
 ## topology
 
@@ -145,8 +144,9 @@ what the proxy enforces, beyond the lists:
   entry names it, or `methods` is set): then it is refused with `reason: not-tls`. a mitm'd connection gets a leaf for
   the CONNECT host only, and every inner request's `Host` must name it too.
 - **the dial is guarded.** the address actually connected to (after resolution, so a name that resolves or
-  re-resolves to one is caught) must not be loopback, link-local, private or v4-mapped unless `allow-private`, and is
-  never unspecified (`0.0.0.0`, `::`) or inside pats' own pool.
+  re-resolves to one is caught) must not be loopback, private (rfc1918, `fc00::/7`), link-local, multicast or cgnat
+  (`100.64.0.0/10`), including v4-mapped forms, unless `allow-private`, and is never unspecified (`0.0.0.0`, `::`) or
+  inside pats's own pool.
 - **upstream tls** verifies against the sandbox image's own trust bundle, not the sidecar's, and a stapled ocsp
   response that says revoked fails the request.
 - **the topology is checked.** preflight runs a canary on the internal network before the proxy exists: tcp4, tcp6, a
@@ -190,34 +190,36 @@ crossed the proxy.
 
 ## key proxy
 
-`key-proxy: true` on a sandbox's egress mapping makes the proxy hold the harness's keys (`docs/spec/key-proxy.md` is
-the design). the agent's env gets a placeholder in place of each key its harness binds -- the real key's prefix, then
-random characters to its length -- drawn fresh for each pair, judge sample and preflight. the proxy gets the real
-values beside its policy (`PATS_EGRESS_KEYS`, on the channel the run CA's key takes) and the bindings, which pats
-merges into the allow list: for `opencode-openrouter` and `pi-openrouter` that is `OPENROUTER_API_KEY` on `POST
-openrouter.ai/api/v1/chat/completions`, as a bearer token, and for `pi-openrouter` also on `POST
-openrouter.ai/api/v1/messages`, bare in `X-Api-Key`, which is where pi sends openrouter's anthropic models. they are
-set in the built-in harness table only, and `pats egress check` on a key-proxy sandbox lists them.
+`key-proxy: true` on a sandbox's egress mapping keeps the harness's real keys in the proxy instead of the sandbox
+(see `docs/spec/key-proxy.md`). the agent's env receives a fresh placeholder for each bound key -- matching the real
+key's prefix and length, with random characters for the rest -- per pair, judge sample and preflight. the proxy
+receives the real keys via `PATS_EGRESS_KEYS` (on the same channel as the run CA's key) together with the bindings,
+which pats merges into the allow list. built-in bindings are `OPENROUTER_API_KEY` as a bearer token on
+`POST openrouter.ai/api/v1/chat/completions` for `opencode-openrouter` and `pi-openrouter`, plus bare in `X-Api-Key`
+on `POST openrouter.ai/api/v1/messages` for `pi-openrouter` (used for openrouter's anthropic models). bindings live in
+the built-in harness table only, and `pats egress check` lists them on a key-proxy sandbox.
 
-on a request the proxy sees in clear, the placeholder in the header its binding names (`Authorization: Bearer
-<placeholder>`, or `X-Api-Key: <placeholder>` on the endpoint that takes it so) -- over tls to port 443, the request's
-own `Host` naming that port, a path spelled without escapes that reads one way -- goes out with the real key. the
-placeholder anywhere else (another header or header name, the other endpoint's header, the url or query, another
-host, path, method or port, plain http), or another credential in `Authorization` or `X-Api-Key` on a bound endpoint,
-refuses the request 403 before the policy is asked, audited `rule: key`, `reason: misuse`, and
-folded into `key_misuse` in `metadata.json`, which is warned about and printed by `pats report`. a request's trailers
-do not go on where keys are held. on a bound endpoint the client's `Accept-Encoding` is dropped, and the answer's
-headers, trailers and streamed body have the real key written over by the placeholder; an answer still encoded is
-refused, `reason: key-scrub`, into `failed_egress`. a substituted request the origin answered carries `key:
-substituted`, counted in the egress record as `keys_substituted`. request bodies are not looked at: the agent can
-quote its own placeholder there.
+on a cleartext request inspected by the proxy, the placeholder is swapped for the real key only when all of these hold:
+it appears in the bound header (`Authorization: Bearer <placeholder>` or `X-Api-Key: <placeholder>` for that endpoint),
+the request is over tls to port 443 with the request's `Host` header naming port 443 (explicitly or by omission), and
+the path contains no escapes and normalises
+unambiguously. if the placeholder appears anywhere else (another header or header name, the wrong endpoint's header,
+the url or query, another host, path, method or port, or plain http), or if another credential appears in
+`Authorization` or `X-Api-Key` on a bound endpoint, the proxy refuses the request with 403 before checking policy. the
+refusal is audited as `rule: key`, `reason: misuse` and recorded under `key_misuse` in `metadata.json` (which triggers
+a warning and shows up in `pats report`).
 
-a host the proxy only tunnels shows nothing, so a placeholder sent there is neither refused nor audited -- it is
-worthless there. the host driver cannot hold keys (the agent runs beside its proxy), a sandbox without an egress
-mapping has no proxy to hold them, and an agent whose harness reads a key it binds nowhere, or passes a bound one
-through `pass-env`, is a load error. `pats egress check --agent` names the bindings; `pats egress run --sandbox`
-refuses a key-proxy sandbox, having no real values. the credential preflight keeps an audit of its own and fails
-unless a key went out through the proxy.
+request trailers are stripped when keys are held. on a bound endpoint, the proxy strips `Accept-Encoding` and scrubs
+the real key back to the placeholder across response headers, trailers and the streamed body; if the origin still
+returns an encoded body, the proxy refuses it with `reason: key-scrub` into `failed_egress`. a substituted request
+answered by the origin carries `key: substituted` in the audit and increments `keys_substituted`. request bodies are
+not inspected, so the agent may quote its own placeholder there.
+
+tunnelled hosts are never decrypted, so a placeholder sent to one is neither refused nor audited (and is useless
+there). `key-proxy` is rejected on the host driver, on sandboxes without an egress mapping, and on agents whose harness
+reads an unbound key or passes a bound key via `pass-env`. `pats egress check --agent` lists the active bindings, while
+`pats egress run --sandbox` refuses a key-proxy sandbox since it has no real keys. credential preflight keeps its own
+audit and fails unless a key was substituted through the proxy.
 
 ## behind a proxy
 
@@ -276,8 +278,8 @@ pats clean [-n|--dry-run] [--older-than 24h] [-a|--all] [-f|--force] [--run <tok
   line; `--json` makes it one json object a line instead (`action`, `dry_run`, `place`, `kind`, `name`, `label`,
   `run`, `owner`, `why`, `count`), with the same things in it. `-n` says exactly what the same flags without it
   would do, an image a container uses included: it is kept, unless forced. pats keeps this state in
-  `$XDG_CACHE_HOME/pats` or `~/.cache/pats` on every os; a pats before 1.0.0-beta.8 used `~/Library/Caches/pats` on
-  macos, which clean still sweeps and points at once only an old client id is left in it. upgrade every pats on a
+  `$XDG_CACHE_HOME/pats` or `~/.cache/pats` on every os (`pats clean` also sweeps legacy `~/Library/Caches/pats` dirs
+  on macos and points at them once only an old client id remains). upgrade every pats on a
   machine together: an older `pats clean` cannot see a newer run's lease and may take it.
 
 ## standalone

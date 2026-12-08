@@ -41,12 +41,11 @@ var clientID = sync.OnceValue(func() string {
 	return fresh
 })
 
-// loadClientID returns the id stored at p, publishing fresh() there first
-// when there is none (fresh runs under p's lock, so a legacy id it reads is
-// read under both locks, p's first): written to a temp file and hard-linked into place, so the
-// file is whole whenever it exists. a malformed file (from before this) is
-// replaced. a lock beside it serialises the whole read-repair-publish, so
-// concurrent first runs, and concurrent repairs, all end on one id.
+// loadClientID returns the id stored at p, publishing fresh() there when none
+// exists (fresh runs under p's lock so any legacy id read takes p's lock
+// first). the file is written via a temp file and hard-linked into place so
+// readers never see a partial write; a malformed file is replaced, and the
+// sibling lock serialises concurrent first runs and repairs.
 func loadClientID(p string, fresh func() string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return "", err

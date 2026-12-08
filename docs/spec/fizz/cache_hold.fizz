@@ -31,22 +31,18 @@ deadlock_detection: true
 ---
 # two caches of one invocation on one --cache-dir, and one key.
 #
-# models: docs/spec/cache-proxy.md, "the store" (the hold on a key, the mark
-# of an invocation on an object), "what is stored" (one fetch for a key inside
-# a cache, a fetch nobody waits on) and "freshness" (the check of an earlier
-# run's object). a design, not code: there is no cache yet. a model, not the
-# code.
+# models: docs/spec/cache-proxy.md ("the store", "what is stored", "freshness").
 #
-# two cache processes share the directory and nothing else. each is asked for
-# the one key by its own requests, RQ of them. the origin's bytes are a
-# version number, which may change at any moment. an object in the directory
-# is a version and whether it carries this invocation's mark.
+# two cache processes share the directory and nothing else. each serves RQ
+# requests for the one key. the origin's bytes are a version number, which may
+# change at any moment. an object in the directory is a version and whether it
+# carries this invocation's mark.
 #
 # run: timeout -s KILL 300 fizz cache_hold.fizz
 #      timeout -s KILL 300 fizz --preinit-hook 'PUT_FIRST = False' cache_hold.fizz   # must fail R1
-# bounds: one request a cache. OriginChange 2 and max_actions 60 pass too
+# bounds: one request per cache. OriginChange 2 and max_actions 60 pass too
 #      (12155 states). RQ = 2 outgrows 14 GiB within two minutes at any bound
-#      tried, so a second request a cache is not checked.
+#      tried, so a second request per cache is not checked.
 #
 # requirements:
 # R1: THE SYSTEM SHALL NOT send two requests of one invocation different bytes
@@ -66,41 +62,32 @@ deadlock_detection: true
 # R5: THE SYSTEM SHALL hold a key only in a cache that is alive and is
 #     fetching or checking it.
 #
-# a request ends as: done (answered whole from a fetch it shared or from the
-# directory), own (its own request to the origin, as with no cache: an answer
-# that may not be stored, which the first asker is sent and each other asks
-# for again, or a 404 to a check) or cut, with why.
+# request outcomes: done (answered whole from a shared fetch or the directory),
+# own (its own request to the origin: uncacheable response or 404 to a check),
+# or cut (with cause in CUT_WHY).
 #
-# what an action merges, and why that is safe:
-# - Arrive: a request reaching its cache, the look in the directory and, on a
-#   marked object, the whole answer. a marked object is never replaced (R2),
-#   so reading it late reads the same bytes.
-# - Look: the second look, taken with the hold. nothing puts or removes
-#   without the hold, so the look and what follows it see one directory.
-# - Answer: the origin's head. the version is sampled here, once: a body is
-#   the version its head was of. a 304 marks the object (a whole object
-#   renamed into place) and is then a placed object like a put one: its
-#   answers and the hold's release are Finish, so a crash between the mark
-#   and the answers is explored.
-# - Finish: the waiting requests' last byte and the hold let go. the object
-#   is in place by then, so the order of the two cannot matter.
-# - Leave: a client gone. the last one gone from a fetch that has no body
-#   whole yet abandons it in the same step: nothing is stored, the hold goes.
+# merged steps:
+# - Arrive: request arrival, directory lookup, and full answer on a marked
+#   object (safe because marked objects are never replaced, R2).
+# - Look: second lookup taken under the hold (safe because puts/removals
+#   require the hold).
+# - Answer: origin headers; version is sampled once here. a 304 marks the
+#   object via atomic rename (a whole object renamed into place), leaving
+#   answers and hold release to Finish so crashes in between are explored.
+# - Finish: final byte to waiters and hold release (object is already in place).
+# - Leave: client disconnect; the last waiter leaving an incomplete fetch
+#   abandons it and releases the hold in the same step.
 #
-# decision the model forced (2026-11-29): the spec had a cache answer its own
-# waiting requests from its own file as the bytes arrive, and put the object
-# in place once it was whole. so a request could have all its bytes while the
-# object was not yet in place. a put that then failed, or a cache that then
-# died, let the hold go with nothing in the directory, the other cache fetched
-# for itself, and an origin that had changed meanwhile gave it other bytes:
-# R1 broken (PUT_FIRST = False). fixed by order: the object is put in place
-# before the last byte of it is sent to anyone (PUT_FIRST = True).
+# flags:
+#   RQ (1): requests per cache.
+#   PUT_FIRST (True): put the object in place before sending the last byte to
+#     any waiting request. False completes requests before putting, which fails
+#     R1 if the put fails or the cache dies and the other cache fetches a newer
+#     version from the origin.
 #
-# not modelled: several keys (a cache holds one at a time and never waits for
-# a second while holding one, so keys do not meet), Range, HEAD and
-# conditional requests, the timeout on a stalled origin (a stall is a
-# BodyFail or NoStore that comes late), a full disk mid-body (BodyFail), the
-# invocation's own lock on the directory, and flock itself.
+# not modelled: multiple keys (a cache holds at most one key at a time), Range,
+# HEAD and conditional requests, origin stall timeout (modelled as late BodyFail
+# or NoStore), full disk mid-body (BodyFail), invocation directory lock, flock.
 
 RQ = 1            # requests a cache
 PUT_FIRST = True  # the object is in place before any request has all of it

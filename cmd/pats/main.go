@@ -1,9 +1,10 @@
-// Command pats runs score-based suites of agents over tasks, then scores the
-// outputs. see the repo README + pats.example.yaml.
+// Command pats evaluates agents over tasks in sandboxes, then scores and
+// judges the outputs. see the repo README and pats.example.yaml.
 //
-// `run` executes every suite's (agent, task) pairs in a sandbox and collects
-// outputs into a run dir; `score` runs each suite's tasks x scorers over a run
-// and aggregates.
+// `init` pins sandbox images; `run` executes each suite's (agent, task) pairs
+// into a run dir; `score` and `judge` evaluate a run with script and agent
+// scorers; `report`, `list`, `egress`, `harness`, `machine` and `clean`
+// inspect and maintain runs, policies, harnesses and leftovers.
 package main
 
 import (
@@ -234,7 +235,7 @@ func (c *JudgeCommand) Execute(args []string) error {
 }
 
 // ReportCommand reprints a run's report from its scores.json (the latest run
-// by default). reads run artifacts only -- no config load, like `list runs`.
+// by default). reads run artefacts only -- no config load, like `list runs`.
 type ReportCommand struct {
 	Run  string `long:"run" short:"r" description:"run to report: a dir, a friendly name like fluffy-bunny, or a number (1 = run 001; 0 = latest, -1 = second to last; default: latest)"`
 	JSON bool   `long:"json" description:"print the run's results as one json document, for scripts, and nothing else"`
@@ -260,9 +261,6 @@ func checkRuns(command string, n int, run string) error {
 	return nil
 }
 
-// flagSet says whether command's --long was given, in any spelling the
-// parser takes (-N3, -vN 3, --runs=3), so an explicit 0 is told from the
-// flag's absence.
 // parseBudget reads a command's --budget: none when the flag is absent,
 // and an empty value given is an error, as any other bad one.
 func parseBudget(command, v string) (config.Budget, error) {
@@ -276,6 +274,9 @@ func parseBudget(command, v string) (config.Budget, error) {
 	return b, nil
 }
 
+// flagSet says whether command's --long was given, in any spelling the
+// parser takes (-N3, -vN 3, --runs=3), so an explicit 0 is told from the
+// flag's absence.
 func flagSet(command, long string) bool {
 	if parser == nil {
 		return false
@@ -350,7 +351,7 @@ func (c *ListSuitesCommand) Execute(args []string) error {
 	return eval.ListSuites(cfg, os.Stdout)
 }
 
-// runs reads run artifacts only -- no config load, so it works on a broken pats.yaml.
+// reads run artefacts only -- no config load, so it works on a broken pats.yaml.
 func (c *ListRunsCommand) Execute(args []string) error {
 	return eval.ListRuns(filepath.Dir(opts.Config), os.Stdout)
 }

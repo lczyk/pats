@@ -62,7 +62,6 @@ func (c *container) Runs(ctx context.Context) ([]RunRecord, error) {
 	return runs, nil
 }
 
-// daemonImage is what clean reads of one image on a container daemon.
 type daemonImage struct {
 	ID          string   `json:"Id"`
 	RepoTags    []string `json:"RepoTags"`
@@ -91,7 +90,6 @@ func (im daemonImage) builtOn(base daemonImage) bool {
 	return im.ID != base.ID && len(a) >= len(b) && len(b) > 0 && slices.Equal(a[:len(b)], b)
 }
 
-// daemonImages reads every image on the daemon, tagged or not.
 func (c *container) daemonImages(ctx context.Context) ([]daemonImage, error) {
 	out, err := c.dockerOut(ctx, "images", "-a", "-q", "--no-trunc")
 	if err != nil {
@@ -120,11 +118,10 @@ func inspectImages(ctx context.Context, r runner, ids []string) ([]daemonImage, 
 	return imgs, nil
 }
 
-// CachedImages is every image pats made here: those it built, by their
-// context hash label, less one that may be built on such an image (the
-// label is inherited, so that one is someone's own; of two with the same
-// layers neither is taken, and a pin names pats's), and those pulled from
-// its registry. ones built on others come first.
+// CachedImages returns images pats pulled from its registry or built (matched
+// by build tag or context-hash label), deepest layers first. images that only
+// inherited the hash label via FROM are excluded as user-owned; if two share
+// identical layers neither is taken unless tagged by pats.
 func (c *container) CachedImages(ctx context.Context) ([]Resource, error) {
 	imgs, err := c.daemonImages(ctx)
 	if err != nil {
@@ -172,7 +169,6 @@ func (c *container) CachedImages(ctx context.Context) ([]Resource, error) {
 	return res, nil
 }
 
-// ImageChildren is, for every image, the images built on it.
 func (c *container) ImageChildren(ctx context.Context) (map[string][]Resource, error) {
 	imgs, err := c.daemonImages(ctx)
 	if err != nil {
@@ -189,8 +185,6 @@ func (c *container) ImageChildren(ctx context.Context) (map[string][]Resource, e
 	return kids, nil
 }
 
-// ImageUsers is every container, running or not, of image id or of one
-// built on it.
 func (c *container) ImageUsers(ctx context.Context, id string) ([]string, error) {
 	out, err := c.dockerOut(ctx, "ps", "-a", "--format", "{{.Names}}", "--filter", "ancestor="+id)
 	if err != nil {

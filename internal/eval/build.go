@@ -13,11 +13,10 @@ import (
 	"github.com/lczyk/pats/src/sandbox"
 )
 
-// usedSandboxes resolves each pair's agent to its sandbox name and returns the
-// set actually needed by this run -- shared by buildImages and
-// pullEgressImages so both skip sandboxes no pair references. an agent whose
-// sandbox fails to resolve is silently skipped here; ResolveSandbox's error
-// surfaces later, in runPair, where it can be attributed to that pair.
+// usedSandboxes returns the set of sandbox names referenced by pairs (both
+// agent sandboxes and task step sandboxes). unresolvable references are
+// skipped here so their errors surface later (per-pair or per-agent for agent
+// sandboxes, and globally in preflight for step sandboxes).
 func usedSandboxes(cfg *config.Config, pairs []config.TestPair) map[string]bool {
 	agents := index(cfg.Agents, func(a config.Agent) string { return a.Name })
 	tasks := index(cfg.Tasks, func(t config.Task) string { return t.Name })
@@ -26,7 +25,6 @@ func usedSandboxes(cfg *config.Config, pairs []config.TestPair) map[string]bool 
 		if name, err := cfg.ResolveSandbox(agents[p.Agent]); err == nil {
 			used[name] = true
 		}
-		// a task's steps run in its step sandbox, which needs its pin too.
 		if t, ok := tasks[p.Task]; ok && t.StepSandbox != "" {
 			if name, err := cfg.One("sandbox", t.StepSandbox); err == nil {
 				used[name] = true
@@ -36,8 +34,7 @@ func usedSandboxes(cfg *config.Config, pairs []config.TestPair) map[string]bool 
 	return used
 }
 
-// scorerStepSandboxes are the step sandboxes the selected suites' scorers
-// run their steps in.
+// scorerStepSandboxes returns the step sandboxes used by scorers in suites.
 func scorerStepSandboxes(cfg *config.Config, suites []string) (map[string]bool, error) {
 	sps, err := cfg.ExpandScorePairs(suites...)
 	if err != nil {
@@ -69,12 +66,10 @@ func (o Options) buildLog(log io.Writer) io.Writer {
 	return log
 }
 
-// lxdImage provisions an lxd sandbox's image on h: with no base, the pats
-// sandbox's tools on ubuntu first, then the sandbox's own provision on top --
-// two cached images in a chain, the first's alias in the second's key. the
-// builds log to logPath. layers are the fingerprints under the image, bottom
-// first. upstream is each base on an image remote, and the fingerprint the
-// build keyed on: what a run later checks upstream.
+// lxdImage builds an lxd sandbox image on h, logging to logPath. with no base,
+// it builds pats's own sandbox layer on ubuntu first, then the project's
+// provision layer on top. layers holds intermediate layer fingerprints bottom
+// first; upstream maps each remote base ref to the fingerprint built against.
 func lxdImage(ctx context.Context, h builder, sb config.Sandbox, placed []sandbox.Placed, clis []string, opts Options, logPath string, force bool) (img sandbox.Image, layers []string, built bool, upstream map[string]string, err error) {
 	upstream = map[string]string{}
 	based := func(ref, fp string) {
@@ -97,8 +92,7 @@ func lxdImage(ctx context.Context, h builder, sb config.Sandbox, placed []sandbo
 	fail := func(err error) error {
 		return fmt.Errorf("%w%s\n(full log: %s)", err, sandbox.LogTail(fileTail(logPath, 64<<10)), relToCwd(logPath))
 	}
-	// the layer under the project's is pats's own: its tools, on the base it
-	// picks itself, and the clis it places, on that base or the sandbox's.
+	// build pats's own layer first when using the default base or placing harness clis.
 	base, anyBuilt := sb.Base, false
 	if base == "" || len(placed) > 0 {
 		own := sandbox.BuildSpec{Base: base, Progress: progress, Warn: warn, Role: "sandbox", Sandbox: sb.Name, Force: force,
@@ -161,9 +155,9 @@ func fileTail(path string, n int64) string {
 // release the published docker sandbox image is built from.
 const lxdSandboxBase = "ubuntu:26.04"
 
-// resolveBuildSpec turns a sandbox `build:` value into (context dir,
-// dockerfile). spec is a dir (context, with a Dockerfile inside) or a
-// Dockerfile path (context = its dir), relative to configDir.
+// resolveBuildSpec resolves a sandbox build spec (relative to configDir) into
+// (context dir, dockerfile path). a directory uses its Dockerfile; a file uses
+// its parent directory as context.
 func resolveBuildSpec(configDir, spec string) (ctxDir, dockerfile string, err error) {
 	p := spec
 	if !filepath.IsAbs(p) {
@@ -220,7 +214,6 @@ func proxyImageID(ctx context.Context, sb config.Sandbox) string {
 	return img.ID
 }
 
-// driverLimits is a sandbox's limits as the driver takes them.
 func driverLimits(l config.Limits) sandbox.Limits {
 	return sandbox.Limits{CPU: l.CPU, Memory: l.Memory, Disk: l.Disk}
 }

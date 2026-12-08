@@ -312,7 +312,6 @@ func TestCleanHarness(t *testing.T) {
 	assert.That(t, missing(d, held.TreeID()), "a tree no longer held was left")
 }
 
-// missing says whether the store lacks one of ids.
 func missing(d *bwrapDriver, ids ...string) bool {
 	_, gone := d.MissingTree(ids)
 	return gone

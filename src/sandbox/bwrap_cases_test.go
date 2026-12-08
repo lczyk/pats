@@ -176,9 +176,6 @@ func BenchmarkUnpackLayer(b *testing.B) {
 	})
 }
 
-// BenchmarkTar is lxd's Push and Pull of a workdir, the daemon aside: the
-// tree written as a tar, and a tar unpacked onto the host.
-
 // FuzzUnpackLayer: bwrap's store unpacks a registry's layers on the host.
 func FuzzUnpackLayer(f *testing.F) {
 	fuzzTarSeeds(f)

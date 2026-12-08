@@ -11,9 +11,9 @@ import (
 	"time"
 )
 
-// GenCA mints an ephemeral CA: for one pair's mitm proxy (the key never leaves
-// the proxy, the cert is what the sandbox is told to trust), or for a
-// standalone `pats egress run`.
+// GenCA mints a short-lived ephemeral CA for a mitm egress proxy (the key
+// stays in the proxy; only the cert is trusted by the sandbox) or standalone
+// `pats egress run`.
 func GenCA() (certPEM, keyPEM []byte, err error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

@@ -23,9 +23,6 @@ func CacheDir() (string, error) {
 	return filepath.Join(home, ".cache", "pats"), nil
 }
 
-// legacyCacheDir is where a pats before CacheDir kept its temp root, leases
-// and client id (os.UserCacheDir: ~/Library/Caches on macos), when that is
-// another directory than CacheDir; "" when there is none.
 func legacyCacheDir() string {
 	old, err := os.UserCacheDir()
 	if err != nil {
@@ -91,6 +88,6 @@ func knownOwner() string {
 	return fmt.Sprintf("%s/%d/%s", host, os.Getuid(), id)
 }
 
-// LegacyCacheDir is the cache dir an older pats may still use, "" when it
-// is CacheDir itself (see legacyCacheDir).
+// LegacyCacheDir returns the older os.UserCacheDir-based cache path (such as
+// ~/Library/Caches/pats on macos) when it differs from CacheDir, or "".
 func LegacyCacheDir() string { return legacyCacheDir() }

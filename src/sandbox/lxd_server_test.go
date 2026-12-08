@@ -21,7 +21,6 @@ import (
 // the tests in this file run the lxd driver against fakeServer: what the
 // server holds is the assertion, not which calls were made.
 
-// egressMode is an egress setup a session can start under.
 type egressMode struct {
 	name   string
 	egress Egress

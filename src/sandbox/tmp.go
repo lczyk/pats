@@ -8,24 +8,18 @@ import (
 	"syscall"
 )
 
-// MkTemp creates a temp dir suitable for bind-mounting into a sandbox. it is
-// NOT the system /tmp: a confined docker daemon (notably the docker snap) runs
-// in its own mount namespace and can't see the host /tmp, so a `-v /tmp/...`
-// silently mounts an empty dir instead of the files we staged. CacheDir
-// lives under $HOME, which such daemons do share, hidden dirs included. the
-// caller removes the dir.
+// MkTemp creates a temp dir under CacheDir suitable for bind-mounting into a
+// sandbox. it avoids /tmp because confined daemons (notably the docker snap)
+// run in their own mount namespace and cannot see host /tmp, whereas they do
+// share $HOME. dirs the docker snap cli opens itself come from MkTempFor
+// (see cliroot.go). the caller removes the dir.
 //
-// that is the daemon's view. the docker snap's cli sees less: no hidden dir
-// at the top of the home, so not the cache. a dir the cli itself opens (a
-// cidfile, a build context, a docker cp source) comes from MkTempFor.
+// NOTE: if XDG_CACHE_HOME points outside $HOME, confined daemons hit the same
+// mount-namespace issue -- unset it to fix. fully remote daemons with no
+// shared fs are out of scope.
 //
-// NOTE: if XDG_CACHE_HOME points outside $HOME this breaks the same way -- the
-// fix then is to unset it. a fully remote daemon (no shared fs at all) can't be
-// helped by any host path; that's out of scope.
-//
-// the dir gets a sibling <dir>.owner holding this process's run token, so
-// `pats clean` can tell a live run's dir from a crashed one's by the run's
-// lease. it is a sibling, not a file inside, because the dir is often
+// a sibling <dir>.owner holds this process's run token so `pats clean` can
+// judge liveness via the run's lease; it sits outside because the dir is often
 // bind-mounted as the agent's workdir.
 func MkTemp(prefix string) (string, error) {
 	return defaultProcess.mkTemp(prefix)

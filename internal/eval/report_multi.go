@@ -38,21 +38,20 @@ type multiPair struct {
 }
 
 // multiSample is one attempt: a run the pair ran in, its mean null when
-// nothing scored it there.
+// nothing scored it there. shared metadata fields carry the same semantics as
+// reportPair (excluding token, egress-list, and timing fields; adding Run and
+// per-scorer Scores).
 type multiSample struct {
-	Run        string   `json:"run"`
-	Mean       *float64 `json:"mean"`
-	Status     *string  `json:"status"`
-	Error      *string  `json:"error"`
-	BudgetKind *string  `json:"budget_kind"` // the cap that stopped a budget attempt
-	CostUSD    *float64 `json:"cost_usd"`
-	// CostEstimated says cost_usd is the tokens at the model's list price.
-	CostEstimated bool               `json:"cost_estimated"`
-	DurationS     *float64           `json:"duration_s"`
-	Scores        map[string]float64 `json:"scores"`
-	// EgressEnforced is false when the attempt's egress was advisory (the
-	// host driver), null when unknown or no policy ran.
-	EgressEnforced *bool `json:"egress_enforced"`
+	Run            string             `json:"run"`
+	Mean           *float64           `json:"mean"`
+	Status         *string            `json:"status"`
+	Error          *string            `json:"error"`
+	BudgetKind     *string            `json:"budget_kind"`
+	CostUSD        *float64           `json:"cost_usd"`
+	CostEstimated  bool               `json:"cost_estimated"`
+	DurationS      *float64           `json:"duration_s"`
+	Scores         map[string]float64 `json:"scores"`
+	EgressEnforced *bool              `json:"egress_enforced"`
 }
 
 // latestRuns is the last n run dirs under base, in run order.

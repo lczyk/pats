@@ -174,20 +174,20 @@ func dryRun(cfg *config.Config, opts Options, pairs []config.TestPair, lg logw) 
 	return nil
 }
 
-// pastPairs is what past pairs matching a key ran: the cost of those that
-// reported one, and the agent's duration of those that ran it (any status
-// but error), in seconds.
+// pastPairs collects past runs matching a key: reported costs in usd, and
+// agent durations in seconds for completed pairs (excluding error, infra, and
+// empty status).
 type pastPairs struct {
 	costs, durations []float64
 }
 
-// readHistory is every past pair matching want, by key, from every numbered
-// run dir under base. every pair dir is read, so the rules hold for history
-// outside the selection too: a pair dir without metadata is skipped. strict
-// is the dry run's: metadata that does not parse is skipped with a warning,
-// and any other read error stops with its path. otherwise, as the
-// dispatcher reads it, both are skipped without a word. no base yet is no
-// history.
+// readHistory scans numbered run dirs under base and collects past pairs
+// matching want. pair dirs without metadata.json are skipped, and a missing
+// base dir returns empty history.
+//
+// when strict is true (dry run), malformed metadata is skipped with a warning
+// and any other read error aborts with its path. when strict is false
+// (dispatch), read and parse errors are skipped silently.
 func readHistory(base string, want map[historyKey]bool, strict bool, lg logw) (map[historyKey]*pastPairs, error) {
 	names, err := sortedRunNames(base)
 	if errors.Is(err, fs.ErrNotExist) {

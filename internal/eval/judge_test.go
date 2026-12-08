@@ -165,8 +165,6 @@ func TestJudge(t *testing.T) {
 	assert.ContainsString(t, human.String(), "judge jxx: 1 judged, 0 failed, 0 na, 2 samples")
 }
 
-// a judge that does not end in a SCORE: line is a failed verdict, and its
-// score leaves scores.json.
 func TestJudgeFailedVerdict(t *testing.T) {
 	useFake(t, &fakeSandbox{stdout: opencodeReply("I am not sure")})
 	dir, run, cfg := judgeFixture(t)
@@ -193,8 +191,6 @@ func TestJudgeSelectionErrors(t *testing.T) {
 	assert.Error(t, err, "asked for the latest 2 runs")
 }
 
-// a run that judges nothing (every pair na or skipped) makes no sandbox,
-// and still drops the stale scores.
 func TestJudgeNothingToJudge(t *testing.T) {
 	fake := &fakeSandbox{}
 	useFake(t, fake)
@@ -210,7 +206,6 @@ func TestJudgeNothingToJudge(t *testing.T) {
 	}
 }
 
-// a run named by a relative path is still this config's run.
 func TestJudgeRelativeRun(t *testing.T) {
 	useFake(t, &fakeSandbox{stdout: opencodeReply("SCORE: 1")})
 	dir, run, cfg := judgeFixture(t)
@@ -223,7 +218,6 @@ func TestJudgeRelativeRun(t *testing.T) {
 	assert.That(t, v.OK && *v.Score == 1, "verdict: %+v", v)
 }
 
-// a verdict a crash left on a pair no judge grades is not counted.
 func TestReadJudgesSkipsUnjudgeable(t *testing.T) {
 	_, run, _ := judgeFixture(t) // t2x is na, with a stale verdict
 	stale := judgementDir(run, "jud", "axx", "t2x")
@@ -231,7 +225,6 @@ func TestReadJudgesSkipsUnjudgeable(t *testing.T) {
 	assert.Len(t, readJudges(run, io.Discard), 0)
 }
 
-// a swap that cannot put the new set in leaves the old one where it was.
 func TestSwapInRollsBack(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "t1x")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
@@ -260,7 +253,6 @@ func TestRepairJudgement(t *testing.T) {
 	assert.That(t, exists(dir) && !exists(asideDir(dir)), "old set not removed")
 }
 
-// a judge whose preflight fails stops the judging: no scores move.
 func TestJudgePreflightFails(t *testing.T) {
 	fake := &fakeSandbox{preflightCode: 1}
 	useFake(t, fake)
@@ -273,8 +265,6 @@ func TestJudgePreflightFails(t *testing.T) {
 	assert.Equal(t, fake.calls, 1) // the preflight alone
 }
 
-// of two judges, one failing its preflight stops both: the other's
-// judgements are not made either.
 func TestJudgePreflightOneOfTwo(t *testing.T) {
 	ok, bad := &fakeSandbox{stdout: opencodeReply("SCORE: 1")}, &fakeSandbox{preflightCode: 1}
 	old := newSandbox

@@ -98,10 +98,6 @@ func stepSaw(t *testing.T, pairDir, file string) string {
 	return strings.TrimSpace(string(b))
 }
 
-// a key proxy's pair: the agent gets a placeholder of the key's shape, a
-// fresh one per session; the proxy the real value and the binding; the host
-// stage never inherits the key; the metadata records no value and counts
-// what went out.
 func TestKeyProxyPair(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", fixtureKey)
 	box := &keyBox{audit: substituted}
@@ -174,8 +170,6 @@ func TestKeyProxyPair(t *testing.T) {
 	assert.Equal(t, box.envs[0]["OPENROUTER_API_KEY"], fixtureKey)
 }
 
-// the preflight under a key proxy proves a key went out through it: a
-// misuse fails it, as do no substituted request and no audit at all.
 func TestKeyProxyPreflight(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", fixtureKey)
 	box := &keyBox{}
@@ -223,8 +217,6 @@ func TestKeyProxyPreflight(t *testing.T) {
 	require.NoError(t, pre())
 }
 
-// a key's misuse is its own list, not a blocked egress; substitutions are
-// counted; a scrub refusal is a failure of the way out.
 func TestReadEgressAuditKeys(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "egress.log")
 	require.NoError(t, os.WriteFile(p, []byte(substituted+substituted+
@@ -237,8 +229,6 @@ func TestReadEgressAuditKeys(t *testing.T) {
 	assert.Len(t, a.Blocked, 0)
 }
 
-// holdKeys swaps a bound key for a placeholder; an unset key is left out;
-// a key too short to stand in for is an error that names it, not its value.
 func TestHoldKeysEnv(t *testing.T) {
 	cfg := keyCfg(t, "true")
 	hd := cfg.HarnessOf(cfg.Agents[0])
@@ -259,7 +249,6 @@ func TestHoldKeysEnv(t *testing.T) {
 	assert.That(t, !strings.Contains(err.Error(), "sk-short"), "the value in the error: %v", err)
 }
 
-// the report names a pair whose agent tried to spend a held key elsewhere.
 func TestReportKeyMisuse(t *testing.T) {
 	var p reportPair
 	p.summaryFields(&pairMeta{Status: "ok", KeyMisuse: []string{"x.test/<placeholder>"}})
@@ -272,7 +261,6 @@ func TestReportKeyMisuse(t *testing.T) {
 	assert.EqualArrays(t, back.KeyMisuse, []string{"x.test/<placeholder>"})
 }
 
-// the host steps beside a key proxy lose every harness's keys.
 func TestHostEnvironDrops(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "x")
 	t.Setenv("KEEP_ME", "y")
@@ -281,8 +269,6 @@ func TestHostEnvironDrops(t *testing.T) {
 	assert.ContainsString(t, env, "KEEP_ME=y")
 }
 
-// an invocation failure (the key proxy's audit missing) among others: every
-// agent is still checked, then the run fails before any pair, naming each.
 func TestPreflightInvocationAmongOthers(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", fixtureKey)
 	key := &keyBox{noLog: true}

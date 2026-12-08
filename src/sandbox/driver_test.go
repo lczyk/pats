@@ -257,7 +257,7 @@ func TestContainerBuildPlacesHarness(t *testing.T) {
 	assert.That(t, arch == "amd64" || arch == "arm64", "arch %q", arch)
 
 	spec := BuildSpec{Base: testImage, Harness: []Placed{{Artefact: a, File: file}}}
-	img, _, built, err := d.Build(ctx, spec, io.Discard) // a failed build's error carries its tail
+	img, _, built, err := d.Build(ctx, spec, io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, built, true)
 	t.Cleanup(func() { _ = d.RemoveImage(context.Background(), img.ID) })

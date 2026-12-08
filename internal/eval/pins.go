@@ -34,7 +34,6 @@ type pinImage struct {
 	Pulled bool   `json:"pulled,omitempty"`
 }
 
-// owned says whether pats made the image, so may remove it.
 func (p pinImage) owned() bool { return p.Built || p.Pulled }
 
 // pinEntry is one sandbox's pin under a target.
@@ -131,7 +130,6 @@ func (f *pinFile) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// entry is the pin of sandbox sb under target, or nil.
 func (f *pinFile) entry(target, sb string) *pinEntry {
 	return f.Targets[target][sb]
 }

@@ -17,13 +17,9 @@ type CleanOptions struct {
 	Drivers   []string      // container engines to sweep; nil: docker and podman, whichever are installed
 	OlderThan time.Duration // a dead run's temp dirs younger than this are kept
 	DryRun    bool
-	// All also removes runs this clean cannot judge (another user's or
-	// machine's on a shared daemon), what no run owns (lxd's uplink), every
-	// image pats built or pulled, and dead runs' temp dirs of any age. a run
-	// whose fresh lease this clean reads is never removed by it.
-	All bool
-	// Force is All, and also live runs, the containers using an image it
-	// removes, and every temp dir and lease file: everything pats left.
+	// All and Force match sandbox.CleanOptions; here they also ignore OlderThan
+	// and clear the harness cli cache.
+	All   bool
 	Force bool
 	// Run removes that one run, whatever its lease.
 	Run string
@@ -36,8 +32,7 @@ type CleanOptions struct {
 	Out  io.Writer
 }
 
-// cleanReport renders clean's events to o.Out: log lines, a warning where
-// something stays that the caller may want gone, or json lines.
+// cleanReport renders clean events to o.Out as json lines or log lines.
 func cleanReport(o CleanOptions) func(sandbox.CleanEvent) {
 	var mu sync.Mutex
 	if o.JSON {
@@ -61,9 +56,9 @@ func cleanReport(o CleanOptions) func(sandbox.CleanEvent) {
 	}
 }
 
-// pinnedHere is every image a registered project's pins say pats pulled or
-// built on d's daemon: an image: ref pats pulled carries no mark of pats's
-// on the daemon itself. a project whose pins cannot be read adds none.
+// pinnedHere returns every image owned by pats (pulled or built) on d's daemon
+// according to registered project pins; pulled refs carry no pats mark on the
+// daemon itself. unreadable pin files are skipped.
 func pinnedHere(ctx context.Context, d sandbox.Driver) []sandbox.Resource {
 	t, err := d.Target(ctx)
 	if err != nil {
@@ -166,8 +161,7 @@ func Clean(ctx context.Context, o CleanOptions) error {
 		if err := sandbox.CleanTemp(listed, planned, olderThan, o.DryRun, o.Force, report); err != nil {
 			errs = append(errs, err)
 		}
-		// the harness clis init fetched and unpacked are every project's:
-		// only a clean of everything takes them.
+		// fetched harness clis are shared across projects, so only All or Force removes them.
 		if o.All || o.Force {
 			if err := sandbox.CleanHarness(o.DryRun, report); err != nil {
 				errs = append(errs, err)

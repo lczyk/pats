@@ -107,7 +107,6 @@ type tarEntry struct {
 	typ              byte
 }
 
-// tarGz writes a gzipped tar of entries to a file and returns its path.
 func tarGz(t *testing.T, entries ...tarEntry) string {
 	t.Helper()
 	var buf bytes.Buffer

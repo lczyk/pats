@@ -1,53 +1,55 @@
 # cli filters
 
-status: implemented.
+suites expand along three axes: agents, tasks, and scorers. filter flags narrow what the selected suites expand to,
+without editing `pats.yaml`.
 
-## problem
+## flags
 
-a suite has three axes: agents, tasks, scorers. `pats run` uses two of them and filters both (`-a`, `-t`); `pats
-score` uses all three and filters none. the only way to score a subset (one scorer just fixed, one judge being
-iterated on) is a suite made for it: an edit to `pats.yaml` for a one-off selection.
-
-a filter on an axis the model already has is not a second way of doing something; it narrows what suites select, the
-way `run`'s filters do. so `score` gets the same filters, plus one for scorers.
-
-## proposal
-
-| flag | long | on | selects |
+| flag | long | commands | selects |
 |---|---|---|---|
-| `-a` | `--agent` | `run`, `score` | agents or agent vectors |
-| `-t` | `--task` | `run`, `score` | tasks or task vectors |
-| `-s` | `--scorer` | `score` | scorers or scorer vectors |
-| `-S` | `--suite` | `run`, `score` | suites or suite vectors |
+| `-a` | `--agent` | `init`, `run`, `score`, `judge` | agents or agent vectors |
+| `-t` | `--task` | `init`, `run`, `score`, `judge` | tasks or task vectors |
+| `-s` | `--scorer` | `score`, `judge` | scorers or scorer vectors |
+| `-S` | `--suite` | `init`, `run`, `score`, `judge` | suites or suite vectors |
 
-- lowercase short flags name the three item kinds, uppercase the grouping: `--suite` moves from `-s` to `-S` on both
-  commands, and `-s` becomes `--scorer`. 1.x is unreleased, so `-s` changes meaning with no alias.
-- each is repeatable and takes item or vector names, as `run`'s `-a` / `-t` do today. an unknown name is an error.
-- they intersect: the suites selected (all when `-S` is absent) expand to their pairs, then each filter keeps only
-  what it names. for `score`, `-a` / `-t` narrow the pairs scored and `-s` the scorers run on them.
-- a filter value that reaches nothing, and a selection that leaves nothing, are errors (a typo guard), as they are for
-  `run` today (`Config.FilterPairs`).
-- a narrowed score (any of `-S`, `-a`, `-t`, `-s`) merges into the run's `scores.json`: the scores it set out to
-  compute are replaced by what it computed (one that now fails or says `na` is dropped, not kept stale) and every
-  other score is kept. one whose (agent, task, scorer) the config no longer has is kept too, marked `retired`: pats
-  cannot compute it again, so a merge must not be what loses it. the means cover every score but the retired, so
-  they are what an unnarrowed score of the same config gives, and a retired score counts again once the config has
-  it back. the report says how many a run holds. a narrowed score that reaches no score is an error and leaves the
-  file alone; `-r all` skips a run where that happens and fails only when every run does. an unnarrowed score
-  replaces the file, as before: that drops what the config no longer reaches, and it says how many scores went.
-- `pats judge` takes the same filters and merges the same way (`agent-scorers.md`): `pats judge -s my-judge` judges
-  that scorer's pairs and nothing else. `pats score` lost `--judge`: an agent score in its selection is read from its
-  stored verdict.
+lowercase short flags select item kinds (`-a`, `-t`, `-s`), and uppercase `-S` selects suites.
 
-## the one trap
+- every flag is repeatable and accepts item names or vector names. an unknown name is an error.
+- filters intersect: selected suites expand to pairs first, then `-a` and `-t` narrow pairs and `-s` narrows scorers
+  on those pairs.
+- on `pats judge`, `-s` accepts agent scorers only; naming a script scorer is an error.
+- on `pats init`, `-a` and `-t` narrow task pairs while keeping the judge sandboxes and scorer step sandboxes of the
+  selected suites.
+- **typo guard**: any filter value that matches nothing in the selected suites, or a combination of filters that
+  leaves no pairs, is an error.
 
-names are per kind, so a suite and a scorer may share one. an old `pats score -s x` meant the suite `x`; it now means
-the scorer `x`, silently when both exist. everywhere else a habit carried over fails loudly as an unknown scorer.
-nothing guards this; it lasts only until people's fingers learn `-S`.
+### the `-s` trap
 
-## to change with it
+names are per kind, so a suite and a scorer may share a name. an old habit `pats score -s x` meant suite `x`, but now
+selects scorer `x` -- silently when both exist, and failing loudly as an unknown scorer when only the suite exists.
 
-- `cmd/pats/main.go` -- the `RunCommand` and `ScoreCommand` flags.
-- `internal/eval` -- `ScoreOptions` gains agents, tasks and scorers; the score phase filters its expanded pairs as
-  `Run` does.
-- `README.md` -- the flag examples (`pats run -s readme` becomes `pats run -S readme`).
+## manual suites
+
+suites marked `manual: true` are skipped by `pats run` when `-S` is omitted; if every suite is manual, `pats run`
+requires `-S`. if `-a` or `-t` match nothing in the default suites but match a manual suite, the error hints at `-S`.
+
+`pats init`, `pats score`, and `pats judge` expand all suites (including manual ones) when `-S` is omitted.
+
+## score merging and retired scores
+
+`pats score` with any filter (`-S`, `-a`, `-t`, or `-s`) merges into the run's existing `scores.json` instead of
+replacing it:
+
+- scores in the filtered scope are replaced by the newly computed results; a score that now fails or returns `na` is
+  dropped rather than kept stale.
+- scores outside the filtered scope are preserved. any preserved score whose `(agent, task, scorer)` is no longer
+  reachable in the current config is marked `retired: true`.
+- pair, agent, and overall means exclude retired scores, so means match an unnarrowed score of the current config.
+  if the item returns to the config later, a subsequent merge clears `retired`. `pats report` notes how many retired
+  scores a run holds.
+- a narrowed `pats score` whose selection reaches no score in a run errors and leaves `scores.json` untouched. under
+  `-r all` or `-N <n>`, empty runs are skipped with a log line, and the command fails only if every run is skipped.
+
+an unnarrowed `pats score` rebuilds `scores.json` from the current config (including valid stored judge verdicts, see
+`agent-scorers.md`) and logs how many obsolete scores were dropped. `pats judge` always merges its settled scope into
+`scores.json` under the same rules.

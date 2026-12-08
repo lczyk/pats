@@ -26,7 +26,6 @@ import (
 // the proxy runs as a child process and the agent is handed its env, but
 // nothing stops a process that ignores that env.
 
-// HostDriver is the driver name of the host driver.
 const HostDriver = "host"
 
 // host is the host driver: one per pats process, bound to nothing.
@@ -108,7 +107,6 @@ func (h *host) Stamps(ctx context.Context, _ string, clis []string) (map[string]
 	return parseStamps(out.String())
 }
 
-// hostSandbox makes host sessions.
 type hostSandbox struct{ h *host }
 
 func (b *hostSandbox) Run(ctx context.Context, spec Spec, stdout, stderr io.Writer) (int, error) {
@@ -169,8 +167,6 @@ func (m *MachineProxy) hostPassthrough(trustFile string) map[string]string {
 	return env
 }
 
-// trustEnvAt is the trust env for a bundle and the added certificates at
-// these paths.
 func trustEnvAt(bundle, added string) map[string]string {
 	return map[string]string{
 		"SSL_CERT_FILE":       bundle,
@@ -277,7 +273,6 @@ func (s *hostSession) startProxy(ctx context.Context, eg Egress) error {
 	return nil
 }
 
-// errHostProxyDied is a pair whose proxy ended while the agent ran.
 var errHostProxyDied = errors.New("egress: the proxy exited while the command ran")
 
 func (s *hostSession) Exec(ctx context.Context, c Cmd, stdout, stderr io.Writer) (int, error) {
@@ -342,12 +337,10 @@ func (s *hostSession) Exec(ctx context.Context, c Cmd, stdout, stderr io.Writer)
 	return code, err
 }
 
-// Push copies a host file to path, or a directory's contents into path.
 func (s *hostSession) Push(_ context.Context, hostPath, path string) error {
 	return copyInto(hostPath, path)
 }
 
-// Pull copies the contents of the directory path into hostDir.
 func (s *hostSession) Pull(_ context.Context, path, hostDir string) error {
 	return copyInto(path, hostDir)
 }
@@ -355,8 +348,6 @@ func (s *hostSession) Pull(_ context.Context, path, hostDir string) error {
 func (s *hostSession) HandOver(context.Context, ...string) error { return nil }
 func (s *hostSession) Sync(context.Context) error                { return nil }
 
-// Close ends the execs still running and waits for them, stops and reaps
-// the proxy, and removes the CA material; it is safe to call twice.
 func (s *hostSession) Close() error {
 	s.once.Do(func() {
 		s.mu.Lock()

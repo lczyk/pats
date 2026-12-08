@@ -126,7 +126,6 @@ func containerCleanLater(t *testing.T, f *fakeDaemon, run *process) {
 	require.NoError(t, err)
 }
 
-// containerRun is a driver and egress mode a container sweep covers.
 type containerRun struct {
 	driver string
 	mode   egressMode

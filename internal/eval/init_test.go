@@ -38,9 +38,6 @@ txx: {kind: task, items: {txx: {prompt: p}}}
 sux: {kind: suite, items: {all: {agents: agx, tasks: txx}, only-pub: {agents: a-pub, tasks: txx}}}
 `
 
-// init pins each sandbox's image by id: pulls what is absent, leaves what is
-// there, and says pats owns an image it pulled or a published one, never a
-// user's image that was already there.
 func TestInitPinsContainers(t *testing.T) {
 	dir := t.TempDir()
 	cfg := parseCfg(t, initCfg)
@@ -92,10 +89,6 @@ func TestInitPinsContainers(t *testing.T) {
 	assert.That(t, f.entry("fake:host", "own").Image.Pulled, "a re-init forgot pats pulled the image")
 }
 
-// init hands its image cache, as an absolute path, to the driver of each
-// sandbox that can take an image from it: lxd, and no vm. one that is no
-// directory it can read is a warning, and init goes on as with no flag. with
-// no such sandbox the directory is not looked at.
 func TestInitImageCache(t *testing.T) {
 	const lxdCfg = `
 sbx:
@@ -170,8 +163,6 @@ sux: {kind: suite, items: {sux: {agents: agx, tasks: txx}}}
 	}
 }
 
-// init takes .pats/lock: a run in the same project reads its pins once, and
-// an init beside it could remove an image the run's next pair needs.
 func TestInitTakesDirLock(t *testing.T) {
 	dir := t.TempDir()
 	cfg := parseCfg(t, initCfg)
@@ -185,8 +176,6 @@ func TestInitTakesDirLock(t *testing.T) {
 	assert.That(t, os.IsNotExist(err), "init pinned under a held lock")
 }
 
-// --sandbox, --driver and run's selectors narrow what init makes; a sandbox
-// no selected pair uses is an error.
 func TestInitSelection(t *testing.T) {
 	dir := t.TempDir()
 	cfg := parseCfg(t, initCfg)
@@ -208,9 +197,6 @@ func TestInitSelection(t *testing.T) {
 	assert.Len(t, f.Targets["fake:host"], 2)
 }
 
-// a run stops before anything starts when an image is not pinned for where
-// it would start it, pinned against another daemon, or gone; it names every
-// missing sandbox and the init that makes them.
 func TestRunMissingPins(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "p.txt"), []byte("p"), 0o644))
@@ -250,9 +236,6 @@ func TestRunMissingPins(t *testing.T) {
 	assert.ContainsString(t, run().Error(), "not pinned for fake:elsewhere")
 }
 
-// a pin that moves puts the images pats made and the new pin dropped on the
-// superseded list, once; a sandbox gone from the config takes its pin with
-// it; images pats did not make never go on the list.
 func TestPinsSupersede(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 	f := &pinFile{Version: pinsVersion, Targets: map[string]map[string]*pinEntry{}}
@@ -279,7 +262,6 @@ func TestPinsSupersede(t *testing.T) {
 	assert.Len(t, f.Superseded, 4)
 }
 
-// the file round-trips, and concurrent writers each keep their own entries.
 func TestPinsFile(t *testing.T) {
 	dir := t.TempDir()
 	var wg sync.WaitGroup
@@ -311,9 +293,6 @@ func TestPinsFile(t *testing.T) {
 	assert.Error(t, err, "run `pats init`")
 }
 
-// init stamps the versions of the clis a sandbox's agents run into its pin;
-// a run warns when they are not what is pinned, and records them in each
-// pair's metadata.
 func TestComponentStamps(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "p.txt"), []byte("p"), 0o644))
@@ -357,8 +336,6 @@ func TestComponentStamps(t *testing.T) {
 	assert.ContainsString(t, out.String(), `sandbox "own": its harnesses differ from what is pinned: opencode 0.0.1, pinned `+pins["opencode"])
 }
 
-// init's opening line for a sandbox says whether it builds (and where that
-// logs) or only pulls.
 func TestInitWhat(t *testing.T) {
 	dir := "/nonexistent/proj"
 	log := relToCwd(filepath.Join(dir, ".pats", "init", "sxx.log"))
@@ -379,8 +356,6 @@ func TestInitWhat(t *testing.T) {
 	}
 }
 
-// a judge's sandbox is used by the suites whose agent scorers name it, and
-// -a narrows the task pairs without dropping it.
 func TestInitSandboxesCountsJudges(t *testing.T) {
 	cfg := parseCfg(t, `
 sbs: {kind: sandbox, items: {sxx: {image: s}, jsb: {image: j}}}
@@ -401,8 +376,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx, scorers: jud}}}
 	require.NoError(t, err)
 }
 
-// a step sandbox is pinned with the rest: a task's when its pairs are
-// selected, a scorer's when its suite is.
 func TestInitSandboxesCountsStepSandboxes(t *testing.T) {
 	cfg := parseCfg(t, `
 sbs: {kind: sandbox, items: {sxx: {image: s}, tst: {image: t}, sst: {image: c}, jst: {image: j}}}
@@ -426,9 +399,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: tks, scorers: scx}}}
 	assert.EqualArrays(t, names(InitOptions{Sandboxes: []string{"tst"}}), []string{"tst"})
 }
 
-// an image has to hold the clis its sandbox's agents run: init asks it, and
-// fails naming the ones it lacks. a run whose agent's cli the pinned image
-// was made without stops before anything starts, naming the init to run.
 func TestInitAndRunNeedTheSandboxCLIs(t *testing.T) {
 	dir := t.TempDir()
 	const body = `
@@ -469,11 +439,6 @@ sux: {kind: suite, items: {all: {agents: agx, tasks: txx}}}
 	assert.Error(t, err, "run `pats init` first")
 }
 
-// a sandbox pats composes gets the clis its agents run placed in its image:
-// the base is pulled and asked its arch, each cli's artefact for it is
-// fetched, and the image is built on the base with them. the pin records
-// what was placed, a run records it in each pair, and a pin that moves since
-// is a warning naming the init.
 func TestInitPlacesHarnesses(t *testing.T) {
 	dir := t.TempDir()
 	const body = `
@@ -586,9 +551,6 @@ sux: {kind: suite, items: {all: {agents: agx, tasks: txx}}}
 	assert.ContainsString(t, out.String(), "cli opencode "+opencode.Version+" has no artefact for amd64")
 }
 
-// a harness's cli that no table has is one the image brings: init places
-// nothing for it, asks the image for its version as for any cli of the set,
-// and fails on an image that has none.
 func TestInitStampsABroughtCLI(t *testing.T) {
 	dir := t.TempDir()
 	const body = `
@@ -638,10 +600,6 @@ sux: {kind: suite, items: {all: {agents: agx, tasks: txx}}}
 	assert.ContainsString(t, out.String()+err.Error(), "its image has no tool on its PATH, which its agents run")
 }
 
-// a harness item's own pin is what init fetches and places for the sandboxes
-// its agents run in, and what a run compares the image's stamps with: not
-// the machine's pin of the cli. an arch the pin has no hash for fails
-// init, naming the harness, the version and the arch.
 func TestInitPlacesAProjectsPin(t *testing.T) {
 	dir := t.TempDir()
 	sha := strings.Repeat("ab", 32)

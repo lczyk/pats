@@ -1,6 +1,5 @@
-# pats as a strict snap. docs/spec/snap.md is the design: what the reduced
-# build leaves out, the plugs, and how the version is stamped. it packs only
-# once the build tags it names exist in the code.
+# pats as a strict snap. see docs/spec/snap.md for what the reduced build
+# leaves out, the plugs, and how the version is stamped.
 name: pats
 title: pats
 summary: run ai coding agents on eval tasks in sandboxes, and score them
@@ -91,10 +90,8 @@ parts:
         *) craftctl set grade=stable ;;
       esac
     # built by hand: the plugin's own build runs `go mod download all` first,
-    # which adds to go.sum, and the toolchain then stamps a clean commit as
-    # modified. spread's snap/basics checks the installed binary: static, so
-    # lxd can push it into its proxy instance, and stamped as the snap's
-    # version says.
+    # which adds to go.sum and makes the toolchain stamp a clean commit as
+    # modified.
     override-build: |
       set -eu
       export GOFLAGS="-trimpath -buildvcs=$(cat "$CRAFT_PART_SRC/../buildvcs")"

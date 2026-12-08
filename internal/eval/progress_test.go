@@ -14,10 +14,9 @@ import (
 	"github.com/lczyk/assert/require"
 )
 
-// drive the progress display against a buffer (the bar is normally tty-gated).
-// asserts the bar advances, per-pair counters render (with tools gated by
-// showTools, net gated by netSeen), and finished pairs' logs land above the bar.
-// run under -race it also checks the ticker goroutine doesn't race foreground writes.
+// drive the progress display against a buffer (normally tty-gated): bar
+// advances, per-pair counters render (tools gated by showTools), and finished
+// pairs log above the bar. under -race, also checks ticker concurrency.
 func TestProgress(t *testing.T) {
 	var buf bytes.Buffer
 	p := newProgress(&buf, 2, len("a/t1"))
@@ -92,18 +91,17 @@ func TestStatTap(t *testing.T) {
 
 // COVER: a harness emitting a huge newline-less blob must not grow statTap's
 // buffer without bound; the eventual newline still counts as one "out" line.
-// fails against the old unbounded statTap.Write.
 func TestStatTapCapsUnboundedLine(t *testing.T) {
 	var s pairStat
 	tap := &statTap{stat: &s, scan: statScanner(hd("claude-cli-keyless"))}
 
-	big := bytes.Repeat([]byte("x"), statTapMaxBuf+1000) // over the cap, no newline yet
+	big := bytes.Repeat([]byte("x"), statTapMaxBuf+1000)
 	tap.Write(big)
 	assert.That(t, len(tap.buf) <= statTapMaxBuf, "buf must stay capped, got %d bytes", len(tap.buf))
-	assert.Equal(t, atomic.LoadInt64(&s.out), int64(0)) // no newline yet -> not counted
+	assert.Equal(t, atomic.LoadInt64(&s.out), int64(0))
 
 	tap.Write([]byte("\n"))
-	assert.Equal(t, atomic.LoadInt64(&s.out), int64(1)) // newline arrives -> counted once
+	assert.Equal(t, atomic.LoadInt64(&s.out), int64(1))
 	assert.Equal(t, len(tap.buf), 0)
 }
 
@@ -267,10 +265,10 @@ func TestClaudeSummary(t *testing.T) {
 	assert.Equal(t, s.CacheReadTokens, 2743475)
 	assert.Equal(t, s.CostUSD, 0.42)
 	assert.Equal(t, s.HasCost, true)
-	assert.Equal(t, s.Tools["Bash"], 2) // per-tool-name counts
+	assert.Equal(t, s.Tools["Bash"], 2)
 	assert.Equal(t, s.Tools["Read"], 1)
 
-	assert.Nil(t, summarize(hd("codex-cli"), p)) // no parser for the kind -> nil
+	assert.Nil(t, summarize(hd("codex-cli"), p)) // unknown harness -> nil
 
 	// a failed result says what went wrong where its answer would be.
 	pf := filepath.Join(dir, "failed.log")
@@ -539,10 +537,8 @@ func TestPassesFrameLinesAlike(t *testing.T) {
 	assert.Equal(t, atomic.LoadInt64(&live.tools), int64(sum.Tools["read"]))
 	assert.Equal(t, sum.ParseErrors, 0)
 
-	// one carriage return is the line ending's, a second is the line's own:
-	// both passes hand the script the same line.
-	// the script counts a line only when it is the line with one carriage
-	// return left: either pass handing it another spelling counts nothing.
+	// one carriage return belongs to CRLF, a second to the line itself: both
+	// passes must hand the script "a\r" verbatim.
 	strict := tables(t, `harnesses: {h: {run: "true", parse: 'if line == "a\r": out.tool("kept")'}}`).Harness("h")
 	var cr pairStat
 	tap = &statTap{stat: &cr, scan: statScanner(strict)}
@@ -588,7 +584,7 @@ harnesses:
 }
 
 func TestIsProgressTTY(t *testing.T) {
-	assert.Equal(t, isProgressTTY(&bytes.Buffer{}), false) // a buffer is never a tty
+	assert.Equal(t, isProgressTTY(&bytes.Buffer{}), false)
 	// a character device that is no terminal: `pats run >/dev/null` draws no bar.
 	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	require.NoError(t, err)

@@ -72,7 +72,6 @@ func lookIn(path, name string) (string, error) {
 	return "", fmt.Errorf("%s: not found on the agent's PATH", name)
 }
 
-// envValue is key's value in an environ list.
 func envValue(env []string, key string) string {
 	for _, kv := range env {
 		if k, v, ok := strings.Cut(kv, "="); ok && k == key {

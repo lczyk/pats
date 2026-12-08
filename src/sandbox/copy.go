@@ -153,7 +153,6 @@ func copyFile(in, out *os.Root, rel string, perm fs.FileMode) error {
 	return copyClose(to, from)
 }
 
-// copyClose copies in to out and closes out.
 func copyClose(out *os.File, in io.Reader) error {
 	_, err := io.Copy(out, in)
 	if cerr := out.Close(); err == nil {

@@ -177,13 +177,11 @@ func TestCLIRootPaths(t *testing.T) {
 	}
 }
 
-// within says whether p is dir or under it.
 func within(dir, p string) bool {
 	rel, err := filepath.Rel(dir, p)
 	return p != "" && err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
-// flagValue is the argument after the first flag in args, "" with none.
 func flagValue(args []string, flag string) string {
 	for i, a := range args[:len(args)-1] {
 		if a == flag {

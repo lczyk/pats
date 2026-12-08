@@ -37,7 +37,6 @@ done`
 
 var cliNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// wanted is stamps narrowed to clis: what was asked for, and no more.
 func wanted(stamps map[string]string, clis []string) map[string]string {
 	out := map[string]string{}
 	for _, c := range clis {

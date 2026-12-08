@@ -110,10 +110,8 @@ func testProcess(t *testing.T) *process {
 	return p
 }
 
-// testOwner is the owner label every test process uses.
 var testOwner = fmt.Sprintf("pats-test/%d/%d", os.Getuid(), os.Getpid())
 
-// fixedClock is the wall clock but for Now.
 type fixedClock struct {
 	wallClock
 	now time.Time
@@ -141,7 +139,6 @@ func (f *callLog) record(args []string) {
 	f.mu.Unlock()
 }
 
-// all is every call so far, one string each.
 func (f *callLog) all() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -158,7 +155,6 @@ func (f *callLog) reset() {
 	f.mu.Unlock()
 }
 
-// call is the first call starting with prefix.
 func (f *callLog) call(prefix string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -170,7 +166,6 @@ func (f *callLog) call(prefix string) []string {
 	return nil
 }
 
-// find is the first call containing sub.
 func (f *callLog) find(sub string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -287,7 +282,6 @@ type faults struct {
 	hitCall string // the call it hit
 }
 
-// arm faults the at-th call from now.
 func (fs *faults) arm(at int, after bool, cancel context.CancelFunc) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()

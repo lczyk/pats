@@ -23,9 +23,9 @@ var setupTimeout = 10 * time.Minute
 const syncTimeout = 10 * time.Minute
 
 // prepareMount is where the prepare step's material lives inside the sandbox
-// while it runs: the script and the pats root's bin/. it is
-// removed before the agent starts, since the agent can read everything else.
-// under the host driver it is a dir in the harness home (sandbox.PathsOf).
+// while it runs: the script and the pats root's bin/. it is removed before
+// the agent starts, since the agent can read everything else. under the host
+// driver it is a dir in the harness home (sandbox.PathsOf).
 const prepareMount = sandbox.PrepareMount
 
 // prepareEnv is the env an in-sandbox prepare runs with: the task's own, and

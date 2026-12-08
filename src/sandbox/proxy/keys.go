@@ -95,9 +95,8 @@ func (e KeyEntry) MarshalJSON() ([]byte, error) {
 
 var errKeyEntry = errors.New("a key's endpoint is a line, or a mapping of match and header")
 
-// UnmarshalYAML reads a line or a mapping, its keys checked here: a
-// decoder's own check for unknown fields stops at a type that unmarshals
-// itself.
+// UnmarshalYAML reads a line or a mapping; strict key checks mirror
+// RawEntry.UnmarshalYAML.
 func (e *KeyEntry) UnmarshalYAML(node *yaml.Node) error {
 	switch node.Kind {
 	case yaml.ScalarNode:
@@ -133,8 +132,8 @@ func (e *KeyEntry) UnmarshalYAML(node *yaml.Node) error {
 	return fmt.Errorf("line %d: %w", node.Line, errKeyEntry)
 }
 
-// UnmarshalJSON reads what MarshalJSON writes, a key at a time: a struct's
-// own decoding takes a key in any case and the last of two alike.
+// UnmarshalJSON reads what MarshalJSON writes; strict key checks mirror
+// RawEntry.UnmarshalJSON.
 func (e *KeyEntry) UnmarshalJSON(data []byte) error {
 	// a null would decode into a string too, as an empty one.
 	if data = bytes.TrimSpace(data); len(data) > 0 && data[0] == '"' {
@@ -362,13 +361,10 @@ type keyUse struct {
 // bearer stands before a placeholder spent in Authorization.
 const bearer = "Bearer "
 
-// useOf decides what req does with the keys. each endpoint a key is bound
-// to names the one header that spends it there: `Authorization: Bearer
-// <placeholder>`, or the placeholder as another header's whole value. a
-// placeholder anywhere else is a misuse, and so is any other credential on
-// a bound endpoint: a header of keyHeaders there is absent or that spend. a
-// binding is on tls (tls: the request came over a terminated connection)
-// to port 443, with the request's own Host naming that port.
+// useOf classifies req against the held keys. bindings apply only over
+// terminated tls on port 443 when req.Host names that port. on a bound
+// endpoint, any keyHeaders entry must be either absent or the single bound
+// spend; any other credential or a placeholder anywhere else is misuse.
 func (p *Proxy) useOf(req *http.Request, host string, port uint16, tls bool) keyUse {
 	if len(p.keys) == 0 {
 		return keyUse{}

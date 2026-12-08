@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Compute a single sha256 over all inputs that affect a given sandbox image
-# build. Drives the stamp short-circuit in build_image.sh.
+# compute a single sha256 over all inputs that affect a sandbox image build.
+# drives the stamp short-circuit in build_image.sh.
 #
 # Usage: hash_inputs.sh sandbox-<ver>-<arch>      # e.g. sandbox-26.04-amd64
-# Stdout: hex digest only.
+# stdout: hex digest only.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build one sandbox image if its input hash differs from the stamp, then apply
-# the tags a pats built from this checkout resolves to.
+# build one sandbox image if its input hash differs from the stamp, then apply
+# the tags a pats binary from this checkout resolves to.
+#
 # Usage: build_image.sh sandbox-<ver>-<arch>      # e.g. sandbox-26.04-amd64
 set -euo pipefail
 

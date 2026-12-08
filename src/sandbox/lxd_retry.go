@@ -99,7 +99,7 @@ func transientTarLine(stderr string) bool {
 	return strings.HasPrefix(line, "Error: ") && transientText(line)
 }
 
-// asPlace wraps err as a transient failure of one try when transient says so.
+// asPlace wraps err as a transient failure of one try when transient is true.
 func asPlace(err error, transient bool) error {
 	if err == nil || !transient || placeTries(err) > 0 {
 		return err

@@ -212,13 +212,8 @@ func buildTag(hash string) string {
 // buildRepo is the repository of pats's own builds.
 const buildRepo = "pats-build"
 
-// fromRefs lists the images a dockerfile builds FROM, the pats sandbox arg
-// and the defaults of ARGs declared before the first FROM substituted, earlier
-// stages and scratch skipped. exact is false when a ref still names an arg it
-// cannot resolve, or a FROM picks a --platform: the key could then name a
-// different image than the build uses, and the caller skips the dry cache.
-// DockerfileFroms are the images a dockerfile builds FROM, base standing
-// for PATS_SANDBOX: what `pats init` checks upstream for newer versions.
+// DockerfileFroms lists the images a dockerfile builds FROM, with base
+// standing in for PATS_SANDBOX, for `pats init` upstream checks.
 func DockerfileFroms(dockerfile, base string) ([]string, error) {
 	data, err := os.ReadFile(dockerfile)
 	if err != nil {
@@ -228,6 +223,10 @@ func DockerfileFroms(dockerfile, base string) ([]string, error) {
 	return refs, nil
 }
 
+// fromRefs lists the images a dockerfile builds FROM, substituting
+// PATS_SANDBOX and pre-FROM ARG defaults while skipping earlier stages and
+// scratch. exact is false when a ref still contains an unresolved arg or a
+// FROM sets --platform, in which case the caller skips the dry cache.
 func fromRefs(dfData []byte, base string) (refs []string, exact bool) {
 	exact = true
 	args := map[string]string{baseArg: base}
@@ -317,31 +316,23 @@ func rehash(hash, extra string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// buildContextHash digests everything that determines a build's outcome from
-// the host side: the dockerfile, the effective dockerignore, and -- only when
-// the dockerfile actually reads its context -- every non-ignored file in it
-// (path, mode, symlink target, content). two equal hashes mean docker would
-// hit its layer cache the whole way down, so the build can be skipped without
-// running it. a context-less dockerfile (no COPY/ADD) hashes the dockerfile
-// alone -- context churn (e.g. a growing .pats/) can't invalidate anything.
-//
-// the dockerignore is matched as docker matches it (ignoreMatcher). a file
-// docker would refuse ignores nothing here: too much is hashed, which at
-// worst is an unnecessary `docker build` that says what is wrong with it.
-//
-// dfData/dfErr are the dockerfile's contents, already read by the caller (see
-// buildImages) -- shared with checkPatsIgnored/usesContext so the dockerfile
-// isn't read more than once per build. base is the PATS_SANDBOX build arg,
-// "" when the dockerfile doesn't mention it; it joins the hash only when it
-// does, so a new pats version rebuilds contexts that derive from the pats
-// sandbox and leaves the rest cached.
-// ContextHash digests a build: context the way the build cache keys it, the
-// FROM images aside: what `pats run` compares with the hash `pats init` saw.
+// ContextHash digests a build context the way the build cache keys it (the
+// FROM images aside): the dockerfile, effective dockerignore, and -- when the
+// dockerfile reads its context -- every non-ignored file.
 func ContextHash(ctxDir, dockerfile string) (string, error) {
 	data, err := os.ReadFile(dockerfile)
 	return buildContextHash(ctxDir, dockerfile, data, err, "")
 }
 
+// buildContextHash digests the host-side build inputs -- dockerfile, effective
+// dockerignore, and (when the dockerfile reads its context) every non-ignored
+// file's path, mode, symlink target, and content -- so equal hashes mean a
+// full layer-cache hit and the build can be skipped. a context-less dockerfile
+// skips walking the context, ignoring context churn; base joins the hash only
+// when the dockerfile mentions PATS_SANDBOX, so a new pats version rebuilds
+// contexts derived from the pats sandbox and leaves the rest cached. an
+// invalid dockerignore ignores nothing, at worst causing an extra build that
+// reports the error.
 func buildContextHash(ctxDir, dockerfile string, dfData []byte, dfErr error, base string) (string, error) {
 	if dfErr != nil {
 		return "", dfErr
@@ -459,15 +450,10 @@ func ignored(ignore *patternmatcher.PatternMatcher, rel string) bool {
 }
 
 // checkPatsIgnored refuses to build a context containing a .pats dir (run
-// artifacts -- can be huge, would leak past run outputs into the image, and
-// invalidate the layer cache every run) unless the effective dockerignore
-// excludes it. only enforced when the dockerfile actually reads the context
-// (a COPY/ADD not sourced --from another stage) -- a context-less build has
-// nothing to leak. pats deliberately does not write or patch ignore files in
-// the user's tree -- the fix is one versioned line in their repo.
-//
-// dfData/dfErr are the dockerfile's contents, already read by the caller (see
-// buildImages) -- forwarded to usesContext so the dockerfile isn't read again.
+// artefacts that would bloat the image, leak past run outputs into it, and
+// bust the layer cache every run) unless the effective dockerignore excludes
+// it. only enforced when the dockerfile reads its context. pats does not edit
+// the user's ignore file.
 func checkPatsIgnored(ctxDir, dockerfile string, dfData []byte, dfErr error) error {
 	if _, err := os.Stat(filepath.Join(ctxDir, ".pats")); err != nil {
 		return nil // no .pats in the context -- nothing to leak
@@ -482,14 +468,9 @@ func checkPatsIgnored(ctxDir, dockerfile string, dfData []byte, dfErr error) err
 	return fmt.Errorf("build context %s contains .pats/ (run artifacts) and %s does not exclude it -- add a `.pats/` line", ctxDir, filepath.Base(ignore))
 }
 
-// usesContext reports whether a dockerfile reads its build context: any
-// COPY/ADD instruction not sourced from another stage (--from=). data/err are
-// the dockerfile's contents as already read by the caller (buildImages reads
-// it once and shares the result across checkPatsIgnored, buildContextHash,
-// and this function). the scan is line-based and errs on the safe side -- a
-// read error (err != nil), or a dockerfile with e.g. a heredoc body whose
-// lines look like instructions, counts as using the context (worst case the
-// .pats guard fires unnecessarily).
+// usesContext reports whether a dockerfile has a COPY/ADD not sourced with
+// --from=. the scan is line-based and errs on the safe side on read errors or
+// heredoc bodies that look like instructions.
 func usesContext(data []byte, err error) bool {
 	if err != nil {
 		return true

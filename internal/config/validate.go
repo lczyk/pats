@@ -608,11 +608,9 @@ func (c *Config) validateJudge(add func(string, ...any), s Scorer) {
 	}
 }
 
-// validateSuites checks suite well-formedness (required axes) and that no
-// item is orphaned -- a task/scorer/agent in no suite would silently never
-// run, which is exactly the forgetting the explicit lists invite. exemption:
-// an agent referenced by a scorer's agent legitimately lives outside every
-// suite (it judges, it isn't judged).
+// validateSuites checks suite well-formedness (required axes) and rejects
+// orphaned items that would silently never run. an agent named by an agent
+// scorer is exempt because it judges rather than being judged.
 func (c *Config) validateSuites(add func(string, ...any)) {
 	agentSets, taskSets, scorerSets := c.sets("agent"), c.sets("task"), c.sets("scorer")
 	inAgents, inTasks, inScorers := map[string]bool{}, map[string]bool{}, map[string]bool{}

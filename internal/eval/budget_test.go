@@ -37,10 +37,7 @@ func readMeta(t *testing.T, runDir, agent, task string) pairMeta {
 	return m
 }
 
-// a pair whose spend passes its agent's budget is stopped as a timed-out
-// one is: synced, collected, and its status budget, naming both amounts.
 func TestAgentMaxCost(t *testing.T) {
-	// the agent reports three $1 steps, then runs on until stopped.
 	stepping := &fakeSandbox{blockUntilDone: true, preRun: steps(3, 1)}
 	old := newSandbox
 	newSandbox = func(o sandbox.Options, s sandbox.SandboxOptions) (sandbox.Sandbox, error) { return stepping, nil }
@@ -65,12 +62,7 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	assert.ContainsString(t, out.String(), "axx/txx budget")
 }
 
-// a harness that reports tokens and no cost is priced by what the catalogue
-// says its model costs: the pair's summary holds the estimate, marked as
-// one, and the agent's budget stops the pair on it as on a reported cost.
-// without a price, as offline, the pair has no cost.
 func TestCostFromTokens(t *testing.T) {
-	// a million input tokens and a million cached, then on until stopped.
 	const usage = `{"in":1000000,"cached":1000000,"out":0}` + "\n"
 	const body = `
 sxx: {kind: sandbox, items: {sxx: {image: s}}}
@@ -122,9 +114,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	assert.Equal(t, m.Summary.CostEstimated, false)
 }
 
-// a format that reports its cost once, at its end, is stopped there: the
-// line arrives while the agent still runs, and the pair is budget as any
-// other over its cap.
 func TestAgentMaxCostAtTheEnd(t *testing.T) {
 	result := `{"type":"result","total_cost_usd":3,"num_turns":2,"result":"done"}` + "\n"
 	ending := &fakeSandbox{blockUntilDone: true, preRun: result, preflightOut: result}
@@ -149,9 +138,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	assert.That(t, !strings.Contains(out.String(), "reports no cost"), "%s", out.String())
 }
 
-// a cap has nothing to check under a harness that reports no cost: the
-// config loads, and the agent's preflight says so, for its own budget and
-// for the run's.
 func TestMaxCostNoCost(t *testing.T) {
 	silent := &fakeSandbox{preRun: `{"type":"item.completed","item":{"type":"command_execution"}}` + "\n"}
 	old := newSandbox
@@ -183,15 +169,12 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	}
 }
 
-// an amount under a cent is not printed as none.
 func TestUSD(t *testing.T) {
 	for x, want := range map[float64]string{0: "$0.00", 2.5: "$2.50", 0.01: "$0.01", 0.000633: "$0.00063", 0.0005: "$0.00050", 0.0042: "$0.0042"} {
 		assert.Equal(t, usd(x), want)
 	}
 }
 
-// with --budget no pair starts once the spend reached it: the rest are
-// not started, and the run says so and errors.
 func TestRunMaxCost(t *testing.T) {
 	fake := &fakeSandbox{preRun: steps(1, 1)}
 	old := newSandbox
@@ -228,8 +211,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: tvx}}}
 	assert.ContainsString(t, out.String(), "reached at $3.00: 2 more run(s) (6 pair(s)) not started")
 }
 
-// the ledger moves a pair from live to finished in one step, counting the
-// summary's counts when known, else the live ones, never both.
 func TestLedger(t *testing.T) {
 	l := newLedger(config.Budget{})
 	var wg sync.WaitGroup
@@ -280,10 +261,6 @@ func TestLedger(t *testing.T) {
 	assert.That(t, !latched.admit(&pairStat{}), "admitted after the cap re-opened")
 }
 
-// tokens, tools and turns are capped as cost is; a restated total below
-// the sum takes it back; one change reaching two caps latches the first
-// kind, in the order cost, tokens, tools, turns, time; the clock runs from
-// the ledger's start.
 func TestLedgerKinds(t *testing.T) {
 	l := newLedger(config.Budget{Tokens: 100, Tools: 5})
 	s := &pairStat{}
@@ -318,8 +295,6 @@ func TestLedgerKinds(t *testing.T) {
 	assert.Equal(t, timed.reachedAt(), "budget time 1h0m0s reached at 1h0m13s")
 }
 
-// behind the machine's proxy the run names the upstream, redacted, before
-// its first pair.
 func TestRunNamesUpstream(t *testing.T) {
 	fake := &fakeSandbox{}
 	old := newSandbox
@@ -350,9 +325,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: tvx}}}
 	assert.That(t, !strings.Contains(text, "secret"), "credential in the output: %q", text)
 }
 
-// pairs run several at once, under -j and a sandbox's max-parallel: each
-// still ends with its own metadata, and a run-wide budget stops the ones
-// not yet started once those running have spent it.
 func TestRunParallel(t *testing.T) {
 	old := newSandbox
 	newSandbox = func(o sandbox.Options, s sandbox.SandboxOptions) (sandbox.Sandbox, error) {
@@ -415,13 +387,10 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	return readMeta(t, runDir, "axx", "txx"), out.String()
 }
 
-// opencode's tool_use lines.
 func toolUses(n int) string {
 	return strings.Repeat(`{"type":"tool_use","part":{"tool":"read"}}`+"\n", n)
 }
 
-// a tokens, tools or turns cap stops a pair mid-stream as a cost cap does:
-// synced, collected, status budget, the kind in budget_kind and the error.
 func TestAgentBudgetKinds(t *testing.T) {
 	// three steps, a turn each, of 1000 tokens each: 400 in, 300 out, 200 cache read, 100 cache write.
 	step := `{"type":"step_finish","part":{"cost":0.01,"tokens":{"input":400,"output":300,"cache":{"read":200,"write":100}}}}` + "\n"
@@ -442,8 +411,6 @@ func TestAgentBudgetKinds(t *testing.T) {
 	}
 }
 
-// claude states its usage on its final result only: a tokens or turns cap
-// marks the pair there.
 func TestAgentCountsAtTheEnd(t *testing.T) {
 	result := `{"type":"result","total_cost_usd":0.1,"num_turns":2,"usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":3000,"cache_creation_input_tokens":0},"result":"done"}` + "\n"
 	for budget, want := range map[string]string{
@@ -458,9 +425,6 @@ func TestAgentCountsAtTheEnd(t *testing.T) {
 	}
 }
 
-// an agent's time below the task's effective timeout stops the pair as a
-// budget; at or above it the task's deadline binds; under a timeout of 0
-// the agent's time is the only one.
 func TestAgentTime(t *testing.T) {
 	for name, c := range map[string]struct {
 		agent, task, status, kind string
@@ -479,8 +443,6 @@ func TestAgentTime(t *testing.T) {
 	}
 }
 
-// --budget tools=1 or turns=1: the first pair's one tool call or turn
-// reaches it, and the rest do not start.
 func TestRunBudgetCounts(t *testing.T) {
 	for want, c := range map[string]struct {
 		preRun string
@@ -515,9 +477,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: tvx}}}
 	return out.String(), err
 }
 
-// a cap of a kind the harness reports nothing of warns after preflight:
-// tokens when preflight saw no token count, turns when it counted none,
-// tools when the harness has no parse script.
 func TestBudgetKindsNothingToCheck(t *testing.T) {
 	silent := &fakeSandbox{preRun: `{"type":"item.completed","item":{"type":"command_execution"}}` + "\n"}
 	_, out := runOne(t, "codex-cli-keyless", "budget: {tokens: 1M, tools: 10, turns: 50}", "", silent, Options{})
@@ -543,8 +502,6 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	assert.ContainsString(t, buf.String(), "WARN agent axx reports no tool calls: its tools budget has nothing to check")
 }
 
-// an agent that never launched is an error, whatever its time budget did
-// meanwhile: nothing ran, so nothing is collected.
 func TestAgentTimeLaunchFailure(t *testing.T) {
 	box := &fakeSandbox{blockUntilDone: true, err: fmt.Errorf("start: %w", sandbox.ErrLaunch)}
 	m, _ := runOne(t, "opencode-openrouter", "budget: {time: 20ms}", "timeout: 1m", box, Options{})
@@ -564,8 +521,6 @@ hxx:
         out.usage(total = True, input_tokens = ev.get("t", 0))
 `
 
-// the stop says what the pair had when it passed its cap: a later line
-// restating the total lower does not change it.
 func TestAgentStopSnapshot(t *testing.T) {
 	old := newSandbox
 	box := &fakeSandbox{blockUntilDone: true, preRun: `{"t":110}` + "\n" + `{"t":90}` + "\n"}
@@ -588,8 +543,8 @@ sux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}
 	assert.Equal(t, m.Summary.InputTokens, 90)
 }
 
-// a last line with no newline is the summary's alone: a cap it passes
-// changes no status, and counts toward the run's cap from then on.
+// a trailing line without a newline is parsed only in the final summary:
+// it does not stop the running pair, but still counts toward the run budget.
 func TestBudgetFromTheSummary(t *testing.T) {
 	old := newSandbox
 	box := &fakeSandbox{preRun: `{"t":50}` + "\n", stdout: `{"t":150}`, preflightOut: `{"t":1}` + "\n"}

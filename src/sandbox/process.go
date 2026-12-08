@@ -184,7 +184,6 @@ type execRunner struct {
 	waitDelay time.Duration
 }
 
-// cliRunner runs bin.
 func cliRunner(bin string) runner { return execRunner{bin: bin, waitDelay: 10 * time.Second} }
 
 var lxcCLI = cliRunner("lxc")
@@ -347,13 +346,10 @@ func follow(r runner, stdin io.Reader, stdout io.Writer, args ...string) (*follo
 	return f, nil
 }
 
-// ready waits for the listening line, up to timeout.
 func (f *follower) ready(c clock, timeout time.Duration) error {
 	return waitReady(f.stderr, c, timeout)
 }
 
-// stop gives the follower grace to exit on its own, then kills it, and
-// waits.
 func (f *follower) stop(c clock, grace time.Duration) {
 	select {
 	case <-f.done:

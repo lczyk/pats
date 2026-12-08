@@ -25,12 +25,10 @@ const preflightPrompt = "Reply with the single word: OK. Do nothing else."
 // server the first instance from a fresh image takes minutes.
 const preflightTimeout = 90 * time.Second
 
-// Preflight runs each distinct test-matrix agent once with a trivial prompt,
-// through its real sandbox + egress + creds path. catches expired/missing
-// creds up front instead of after a per-pair clone + container spin. a step
-// sandbox that fails its check is the error; every agent is checked whatever
-// an earlier one found, and its failures come back in selection order
-// (docs/spec/preflight-per-agent.md). err is also ctx's, once it ends.
+// Preflight checks step sandboxes, then runs each distinct agent once with a
+// trivial prompt through its real sandbox, egress, and creds path
+// (docs/spec/preflight-per-agent.md). a failing step sandbox or cancelled ctx
+// returns an error; agent failures come back in selection order.
 func Preflight(ctx context.Context, cfg *config.Config, opts Options, pairs []config.TestPair, judged ...config.Scorer) ([]agentFailure, error) {
 	if err := checkStepBoxes(ctx, cfg, opts, pairs, judged...); err != nil {
 		return nil, err
@@ -70,11 +68,9 @@ func checkStepBoxes(ctx context.Context, cfg *config.Config, opts Options, pairs
 	return nil
 }
 
-// checkAgents checks every distinct agent of pairs, whatever an earlier one
-// found, one after another or all at once, and returns the failures in
-// selection order. one after another, it logs each as found; at once, the
-// caller logs them, once the pairs they stop have stopped. err is ctx's,
-// once it ends.
+// checkAgents runs preflightAgent for every distinct agent in pairs (serially
+// or concurrently) and returns failures in selection order. serial mode logs
+// each failure immediately; concurrent mode leaves logging to the caller.
 func checkAgents(ctx context.Context, cfg *config.Config, opts Options, pairs []config.TestPair, atOnce bool) ([]agentFailure, error) {
 	agents := index(cfg.Agents, func(a config.Agent) string { return a.Name })
 	sandboxes := index(cfg.Sandboxes, func(s config.Sandbox) string { return s.Name })
@@ -152,7 +148,6 @@ func (k failKind) String() string {
 	return "harness"
 }
 
-// agentFailure is an agent's failed preflight.
 type agentFailure struct {
 	agent string
 	kind  failKind
@@ -326,8 +321,6 @@ func harnessFailure(r harnessRun, stat *pairStat, out string) *agentFailure {
 	return nil
 }
 
-// closeFailure closes a preflight's session: a close that fails is the
-// place's.
 func closeFailure(sess sandbox.Session) *agentFailure {
 	if err := sess.Close(); err != nil {
 		return failed(failPlace, fmt.Errorf("close: %w", err))
