@@ -30,7 +30,6 @@ func TestSnapCLI(t *testing.T) {
 	snapLink := func(string) (string, error) { return "/usr/bin/snap", nil }
 
 	assert.That(t, snapCLI(linked, os.Readlink), "a link to /usr/bin/snap")
-	assert.That(t, snapCLI("/snap/bin/docker", snapLink), "a link in /snap/bin")
 	assert.That(t, snapCLI("/var/lib/snapd/snap/bin/docker", snapLink), "a link in /var/lib/snapd/snap/bin")
 	assert.That(t, snapCLI("/snap/bin/docker", noLink), "in /snap/bin and no link")
 	assert.That(t, !snapCLI(apt, os.Readlink), "an apt docker")

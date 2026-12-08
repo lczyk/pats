@@ -24,7 +24,6 @@ func TestDockerSnapReach(t *testing.T) {
 		filepath.Join(base, "srv", "ctx"):        "not under the home",
 		filepath.Join(home, "proj", "linked"):    "not under the home",
 		filepath.Join(home, ".work", "ctx"):      "in a hidden directory at the top of the home",
-		filepath.Join(home, "snap", "other"):     "in another snap's data",
 		filepath.Join(home, "snap", "other/ctx"): "in another snap's data",
 		home:                                     "",
 	} {

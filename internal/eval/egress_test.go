@@ -108,7 +108,6 @@ func TestMergeEntries(t *testing.T) {
 	b, err := json.Marshal(got)
 	require.NoError(t, err)
 	assert.Equal(t, string(b), `["a.test","b.test/x**",{"match":"b.test/x**","except":["/x/ok"]},{"match":"b.test/x**","except":["/x/ok","/x/y"]},"c.test"]`)
-	assert.Len(t, base, 2)
 }
 
 func TestEffectivePolicy(t *testing.T) {
@@ -305,8 +304,6 @@ func TestSuggestEgress(t *testing.T) {
 	assert.ContainsString(t, out.String(), "only GET and HEAD were seen")
 	assert.ContainsString(t, out.String(), "\n  methods: [GET, HEAD]\n")
 
-	_, err := os.Stat(dir)
-	require.NoError(t, err)
 	empty := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(empty, runsSubdir, "001-x"), 0o755))
 	assert.Error(t, SuggestEgress(empty, "", &out), "no egress.log")

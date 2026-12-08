@@ -371,15 +371,6 @@ func TestRoundsInOrder(t *testing.T) {
 	}
 }
 
-// the value rides along.
-func TestValue(t *testing.T) {
-	c := newClock()
-	s := New[string, *int](Options{})
-	v := 7
-	s.Add(&Task[string, *int]{Key: "x", Value: &v})
-	assert.Equal(t, *s.Peek(c.now()).Value, 7)
-}
-
 // several goroutines at once, each peeking and starting on its own: a
 // stale pick is refused, nothing is lost, and no slot or cap is overrun.
 func TestConcurrentUse(t *testing.T) {

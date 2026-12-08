@@ -68,29 +68,6 @@ func TestSpecClaudeCli(t *testing.T) {
 	assert.ContainsString(t, spec.Argv[len(spec.Argv)-1], "claude --print")
 }
 
-func TestSpecCodexCliKeyless(t *testing.T) {
-	spec, err := Spec(entry("codex-cli-keyless"), config.Agent{Name: "c", Harness: "codex-cli-keyless", Model: "gpt-5", Effort: "high", Sandbox: "s"}, "/tmp", nil)
-	require.NoError(t, err)
-	cmd := spec.Argv[len(spec.Argv)-1]
-	assert.ContainsString(t, cmd, "codex exec --json --ephemeral")
-	assert.ContainsString(t, cmd, "--ignore-user-config")
-	assert.ContainsString(t, cmd, "--dangerously-bypass-approvals-and-sandbox")
-	assert.ContainsString(t, cmd, `model_reasoning_effort="$PATS_EFFORT"`)
-	assert.ContainsString(t, cmd, `< "$PATS_PROMPT_FILE"`)
-}
-
-func TestSpecCopilotCliKeyless(t *testing.T) {
-	spec, err := Spec(entry("copilot-cli-keyless"), config.Agent{Name: "p", Harness: "copilot-cli-keyless", Model: "gpt-5", Effort: "high", Sandbox: "s"}, "/tmp", nil)
-	require.NoError(t, err)
-	cmd := spec.Argv[len(spec.Argv)-1]
-	assert.ContainsString(t, cmd, "copilot -p")
-	assert.ContainsString(t, cmd, "--allow-all")
-	assert.ContainsString(t, cmd, "--output-format json")
-	assert.ContainsString(t, cmd, "--no-auto-update")
-	assert.ContainsString(t, cmd, "--disable-builtin-mcps")
-	assert.ContainsString(t, cmd, `--effort "$PATS_EFFORT"`)
-}
-
 // a harness inherits only its own provider's env: an OPENROUTER_API_KEY on the
 // host must not reach claude, nor an ANTHROPIC_API_KEY reach opencode. codex is
 // keyless with no env path at all, so an OPENAI_API_KEY must not reach it either

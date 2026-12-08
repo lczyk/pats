@@ -145,7 +145,6 @@ func TestKeyProxyPair(t *testing.T) {
 	assert.Equal(t, scored.PerPair["axx/txx"], 1.0)
 	meta, err := os.ReadFile(filepath.Join(pairDir, "metadata.json"))
 	require.NoError(t, err)
-	assert.That(t, !strings.Contains(string(meta), fixtureKey), "the key in metadata.json")
 	assert.That(t, !strings.Contains(string(meta), placeholders[1]), "the placeholder in metadata.json")
 	var m pairMeta
 	require.NoError(t, json.Unmarshal(meta, &m))

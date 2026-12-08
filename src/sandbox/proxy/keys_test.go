@@ -518,11 +518,7 @@ func TestKeyScrubStreams(t *testing.T) {
 func TestScrubBody(t *testing.T) {
 	k := &heldKey{placeholder: strings.Repeat("P", len(testReal)), real: testReal}
 	in := "a" + testReal + "b" + testReal + "c" + testReal[:12]
-	for n := 1; n <= len(in); n += 7 {
-		r := iotest.OneByteReader(strings.NewReader(in))
-		if n > 1 {
-			r = iotest.HalfReader(strings.NewReader(in))
-		}
+	for _, r := range []io.Reader{iotest.OneByteReader(strings.NewReader(in)), iotest.HalfReader(strings.NewReader(in))} {
 		out, err := io.ReadAll(newScrubBody(io.NopCloser(r), k, nil))
 		require.NoError(t, err)
 		want := "a" + k.placeholder + "b" + k.placeholder + "c" + k.placeholder[:12]

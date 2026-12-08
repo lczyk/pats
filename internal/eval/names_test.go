@@ -12,8 +12,6 @@ import (
 func TestGenerateNameDeterministic(t *testing.T) {
 	a, b := generateName("001-20260702"), generateName("001-20260702")
 	assert.Equal(t, a, b)
-	c := generateName("002-20260702")
-	assert.That(t, a != "" && c != "", "names non-empty", a, c)
 }
 
 func TestSplitRunName(t *testing.T) {

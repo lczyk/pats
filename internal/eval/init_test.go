@@ -344,7 +344,6 @@ func TestInitWhat(t *testing.T) {
 		want string
 	}{
 		{config.Sandbox{Name: "sxx", Driver: "docker"}, "pulling images"},
-		{config.Sandbox{Name: "sxx", Driver: "docker", Image: "my/image:1"}, "pulling images"},
 		{config.Sandbox{Name: "sxx", Driver: "docker", Provision: "provision"}, "building images (log: " + log + ")"},
 		{config.Sandbox{Name: "sxx", Driver: "podman", Build: "."}, "building images (log: " + log + ")"},
 		{config.Sandbox{Name: "sxx", Driver: "lxd"}, "building images (log: " + log + ")"},

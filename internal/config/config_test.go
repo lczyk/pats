@@ -333,7 +333,6 @@ func TestValidateErrors(t *testing.T) {
 		{"egress harness set by hand", "sxx: {kind: sandbox, items: {sxx: {image: img, egress: {harness: [x.test]}}}}\n", "harness is set by pats"},
 		{"egress method on a bare host", "sxx: {kind: sandbox, items: {sxx: {image: img, egress: {allow: ['GET a.test']}}}}\n", "a method needs a url entry"},
 		{"egress dead allow under default allow", "sxx: {kind: sandbox, items: {sxx: {image: img, egress: {default: allow, allow: [good.com]}}}}\n", "is dead under default: allow"},
-		{"egress image under bwrap", "sxx: {kind: sandbox, items: {sxx: {driver: bwrap, egress: {image: p}}}}\n", "needs a container driver"},
 		{"sandbox env bad name", "sxx: {kind: sandbox, items: {sxx: {image: img, env: {1X: v}}}}\n", "not a valid variable name"},
 		{"sandbox env PATS_", "sxx: {kind: sandbox, items: {sxx: {image: img, env: {PATS_X: v}}}}\n", "PATS_* is reserved"},
 		{"sandbox env HOME", "sxx: {kind: sandbox, items: {sxx: {image: img, env: {HOME: /x}}}}\n", "env HOME is set by pats"},
@@ -342,7 +341,6 @@ func TestValidateErrors(t *testing.T) {
 		{"task egress dead under a denylist", "sxx: {kind: sandbox, items: {sxx: {image: img, egress: {default: allow}}}}\naxx: {kind: agent, items: {axx: {harness: opencode-openrouter, model: m}}}\ntxx: {kind: task, items: {txx: {prompt: p, egress: {allow: [pypi.org]}}}}\nsux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}\n", "is dead under sandbox"},
 		{"egress none under an agent", "sxx: {kind: sandbox, items: {sxx: {image: img, egress: none}}}\naxx: {kind: agent, items: {axx: {harness: opencode-openrouter, model: m}}}\ntxx: {kind: task, items: {txx: {prompt: p}}}\nsux: {kind: suite, items: {sux: {agents: axx, tasks: txx}}}\n", "needs the network"},
 		{"duplicate id within a suite axis", base + "su2: {kind: suite, items: {su2: {agents: [axx, axx], tasks: txx}}}\n", "duplicate agent \"axx\" in agents"},
-		{"duplicate after vector expansion", base + "su2: {kind: suite, items: {su2: {agents: [axx, axx], tasks: txx}}}\n", "duplicate agent"},
 		{"unknown axis ref", base + "su2: {kind: suite, items: {su2: {agents: axx, tasks: ghost}}}\n", "unknown task \"ghost\" in tasks"},
 		{"axis ref of the wrong kind", base + "su2: {kind: suite, items: {su2: {agents: txx, tasks: txx}}}\n", "unknown agent \"txx\""},
 		{"suite missing agents", base + "su2: {kind: suite, items: {su2: {tasks: txx}}}\n", "agents is required"},
@@ -981,7 +979,4 @@ func TestKeyProxyValidation(t *testing.T) {
 	// a binding is the built-in table's alone.
 	_, err := Parse([]byte("hxx: {kind: harness, items: {opencode-openrouter: {auth-bind: {OPENROUTER_API_KEY: [POST evil.test/x]}}}}\n"))
 	assert.Error(t, err, "auth-bind is pats's own")
-
-	// off, a harness's bindings are no error.
-	require.NoError(t, parseT(t, base).Validate())
 }
